@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 import numpy as np
-from ..core.signals import measurement_samples, aligned_pose, project_reference, wrap
+from ..core.signals import measurement_samples, aligned_pose, project_reference, wrap, analysis_window, display_dataset
 
 
 def payload(data, rows, truth, config):
@@ -17,12 +17,12 @@ def payload(data, rows, truth, config):
     projection, length = project_reference([s.value[:3] for s in pose], rows)
     origin = pose[0].source_ns
     samples = []
-    measured = data.metadata.get('measurement', {})
+    measured = analysis_window(data)
     use_receipt = measured.get('start_monotonic_ns') is not None
     def boundary_time(sample):
         return sample.received_monotonic_ns if use_receipt else sample.recorded_ns
-    # The viewer requires exact recorded timestamps; metric analysis retains its
-    # separate bounded-interpolation policy.
+    # Direct values win. Display-only speed interpolation is tracked per value;
+    # numerical metrics retain their separate bounded-interpolation policy.
     def scalar(name, column):
         source = [replace(s, value=[s.value[column]]*3) for s in measurement_samples(data, name)]
         return aligned_pose(source, pose, gap, interpolate=False)[:, 0]
@@ -45,6 +45,15 @@ def payload(data, rows, truth, config):
               'Estimated absolute heading|rad|Tracking|Absolute heading error': abs(projection[:, 2])}
     if controller.get('managed', True):
         values['Effective spatial raceline target|m/s|Motion and commands|Speed'] = target
+    interpolated_values = {}
+    for key, name, column in [
+            ('Wheel odometry speed|m/s|Motion and commands|Speed', 'odom', 3),
+            ('Controller request speed|m/s|Motion and commands|Speed', 'requested_drive', 0)]:
+        source = [replace(s, value=[s.value[column]]*3) for s in measurement_samples(data, name)]
+        blended = aligned_pose(source, pose, float('inf'))[:, 0]
+        mask = ~np.isfinite(values[key]) & np.isfinite(blended)
+        values[key] = np.where(mask, blended, values[key])
+        interpolated_values[key] = mask.tolist()
     if truth:
         values['Ground truth speed|m/s|Motion and commands|Speed'] = aligned_pose(
             [replace(s, value=[s.value[3]]*3) for s in truth], pose, gap, interpolate=False)[:, 0]
@@ -86,17 +95,36 @@ def payload(data, rows, truth, config):
     boundaries = []
     for a,b in zip(counters, counters[1:]):
         if b.segment == a.segment and b.value == a.value+1:
-            boundaries.append(boundary_time(b))
-    recorded_laps = data.metadata.get('measurement', {}).get('laps', [])
+            boundaries.append(b)
+    phases = data.metadata.get('report_phases', {})
+    warmup = phases.get('warmup_laps', 0)
+    recorded_laps = phases.get('measurement', data.metadata.get('measurement', {})).get('laps', [])
+    lap_events = measurement_samples(data, 'event')
     laps = []
     start = measured.get('start_monotonic_ns' if use_receipt else 'start_recorded_ns', boundary_time(pose[0]))
-    for i,end in enumerate(boundaries):
-        info = dict(recorded_laps[i]) if i < len(recorded_laps) else {}
+    for i,counter in enumerate(boundaries):
+        end = boundary_time(counter)
+        index = i-warmup
+        info = dict(recorded_laps[index]) if 0 <= index < len(recorded_laps) else {}
+        if i < warmup:
+            matches = [s.value for s in lap_events if isinstance(s.value, dict)
+                       and s.value.get('event') == 'lap_observed'
+                       and s.value.get('native_count') == counter.value and s.segment == counter.segment
+                       and 0 <= boundary_time(s)-end <= 1_000_000_000]
+            if len(matches) == 1:
+                info.update(time_s=matches[0].get('time_s'), valid=matches[0].get('valid', False))
+            info['start_kind'] = 'warmup; native time excluded from measured statistics'
         laps.append({**info, 'start': start, 'end':end, 'complete':True})
         start=end
     if not laps or boundary_time(pose[-1]) > start:
         laps.append({'start':start, 'end':boundary_time(pose[-1]), 'complete':False,
-                     'start_kind':'interrupted / partial', 'time_s':None})
+                     'start_kind': ('warmup / interrupted' if len(laps) < warmup or data.metadata.get('measurement', {}).get('started') is False
+                                    else 'interrupted / partial'), 'time_s':None})
+    if phases:
+        for i, lap in enumerate(laps):
+            lap['warmup'] = i < warmup
+            lap['label'] = f'Warmup lap {i+1}' if lap['warmup'] else f'Measured lap {i-warmup+1}'
+            lap['included_in_statistics'] = not lap['warmup']
     for key in values:
         values[key] = np.asarray(values[key], dtype=float)
         values[key][~projection[:, 4].astype(bool)] = np.nan
@@ -112,11 +140,16 @@ def payload(data, rows, truth, config):
         samples.append({'stamp_ns':str(s.source_ns), 'segment':s.segment, 'domain':s.domain, 't':(s.source_ns-origin)/1e9, 'recorded':boundary_time(s),
                         'd':float(projection[i, 0]) if valid else None,
                         'xy':s.value[:2], 'heading':float(s.value[2]), 'truth':aligned_truth[i,:2].tolist(), 'continuous':continuous})
+        samples[-1]['connected'] = i == 0 or (s.segment == pose[i-1].segment
+            and s.domain == pose[i-1].domain and s.source_ns > pose[i-1].source_ns)
     # Preserve recorded heading values; the renderer breaks lines at wrap crossings.
     values = {key: np.asarray(array, dtype=float).tolist() for key, array in values.items()}
     result = {'samples':samples, 'signals':values, 'laps':laps, 'reference':rows[:,1:3].tolist(),
+              'interpolated_values': interpolated_values,
+              'interpolated_signals': [key for key in values if key.split('|')[0] in
+                  ('Raceline heading', 'Effective spatial raceline target') or key.split('|')[2] == 'Tracking'],
               'map':map_data, 'length':length, 'source':data.metadata.get('config',{}).get('components',{}).get('localization',{}).get('type','unknown'),
-              'value_alignment':'exact_recorded_timestamp', 'time_origin_ns':str(origin)}
+              'value_alignment':'exact_or_bracketed_speed_interpolation', 'time_origin_ns':str(origin)}
     def clean(x):
         if isinstance(x, float) and not np.isfinite(x): return None
         if isinstance(x, list): return [clean(v) for v in x]
@@ -130,6 +163,7 @@ def preserved_payload(data, config):
     from dataclasses import replace
     from ..core.signals import transform_world
     import yaml
+    data = display_dataset(data)
     rows = None
     if 'raceline.csv' in data.assets:
         rows = np.loadtxt(data.assets['raceline.csv'], delimiter=';', comments='#', ndmin=2)
@@ -193,5 +227,5 @@ def render_report(result):
             '</style><h2>Race Performance</h2><p>Race outcome: '+outcome+'</p><details><summary>Race summary and metrics</summary><table>'+metrics+
             '</table></details><div class="race-laps"></div><h3>Lap Data</h3>'
             '<details><summary>Time basis and alignment</summary><p>Selected time: localized-pose header timestamp, seconds from '+esc(result.get('viewer',{}).get('time_origin_ns','unavailable'))+
-            ' ns. Sensor stamps represent bridge arrival. /clock measures host-monotonic elapsed time, not simulator physics time. Selectable positions are recorded localized poses. Telemetry values require an exact timestamp match in the same clock segment; unmatched values are unavailable. Reference curves and tracking errors are geometric calculations from those samples. Lines break at timestamp gaps, unavailable values, and wraparound; dots show isolated samples. Pointer selection snaps to the nearest recorded sample; arrow navigation steps between recorded samples. Reference progress is measured from the first saved raceline point (0% / 100%), not the simulator lap-counter boundary. The lap-start marker shows the first recorded pose in the selected lap; sampling and counter delivery can place it away from that reference origin. Ground truth is evaluation only. Odometry heading requires validated map-frame TF alignment.</p></details>'
+            ' ns. Sensor stamps represent bridge arrival. /clock measures host-monotonic elapsed time, not simulator physics time. Selectable positions are recorded localized poses. Controller-request and wheel-odometry speeds use direct timestamp matches when available, otherwise linear interpolation between recorded samples in the same clock segment. Unbracketed values remain unavailable; no extrapolation is used. This display interpolation does not change numerical metrics. Reference curves and tracking errors are geometric calculations from those samples. Italic plot labels identify interpolated values; direct recorded telemetry uses regular text. Lines connect across time gaps, but break at resets, unavailable values, and wraparound. Dots retain genuinely isolated samples. Pointer selection snaps to the nearest recorded sample; arrow navigation steps between recorded samples. Reference progress is measured from the first saved raceline point (0% / 100%), not the simulator lap-counter boundary. The lap-start marker shows the first recorded pose in the selected lap; sampling and counter delivery can place it away from that reference origin. Ground truth is evaluation only. Odometry heading requires validated map-frame TF alignment.</p></details>'
             '<div class="race-inspect"><div class="race-map"><div class="race-controls"><button class="race-prev">Previous lap</button><select class="race-select" aria-label="Select lap"></select><button class="race-next">Next lap</button><button class="race-back" aria-label="Previous telemetry sample">←</button><button class="race-forward" aria-label="Next telemetry sample">→</button><button class="race-unpin">Unpin</button></div><label>Track overlay <select class="race-overlay" aria-label="Track overlay"><option value="">Raceline + localized position + ground truth</option></select></label><p class="race-label"></p><div class="race-readout" aria-live="polite"></div><details class="race-extension-readout" hidden style="max-height:240px;overflow:auto;font-size:12px"><summary>Selected observation details</summary><div class="race-extension-values"></div></details><div class="race-track" style="display:flex;flex:1;min-height:0;flex-direction:column"></div></div><div class="race-panels"></div></div><script>'+get_plotlyjs()+'</script><script>\n(()=>{const D='+data+';\n'+script+'\n})();</script></section>')

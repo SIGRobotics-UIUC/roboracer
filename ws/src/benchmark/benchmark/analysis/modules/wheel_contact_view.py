@@ -56,7 +56,7 @@ def extension(result):
                 details.append((label+' '+direction, f"raw {fmt(v['raw'])} · ratio {fmt(v['ratio'])} · runtime peak {fmt(v['peak'])}"))
         observations.append({'stamp_ns': s['stamp_ns'], 'segment': s['segment'], 'domain': s['domain'], 'recorded': int(s['boundary_ns']),
                              'xy': s['xy'], 'd': s['d'], 'heading': s['pose'][2] if s['pose'] else None,
-                             'continuous': s['continuous'], 'details': details})
+                             'continuous': s['continuous'], 'connected': s.get('connected', s['continuous']), 'details': details})
     return {'host': 'race-performance', 'viewer': {'id': 'wheel_contact', 'title': 'Wheel slip',
             'samples': observations, 'signals': signals, 'colors': signal_colors, 'overlays': overlays,
             'reference_lines': {p[2]: [1] for p in panels if p[1] == 'ratio'},
@@ -80,4 +80,6 @@ def render_report(result):
     metrics = result.get('metrics', {})
     diagnostic = '<table>'+''.join('<tr><td>'+esc(k)+'</td><td>'+esc(json.dumps(v, allow_nan=False))+'</td></tr>' for k, v in metrics.items())+'</table>'
     coverage = ' · '.join(esc(k.replace('_', ' '))+': '+esc(fmt(v['value'])) for k, v in metrics.items() if any(t in k for t in ('samples', 'gaps', 'laps', 'spatial_match', 'revisions')))
-    return ('<section id="wheel-slip"><div class="slip-summary"><h3>Overall Slip Summary</h3><p>Entire measured window: all unique eligible source observations, including partial laps and observations without spatial matches. Sample weighted; fractions are neither elapsed-time nor distance fractions. Lap and map controls do not change these tables.</p>'+''.join(tables)+'<p>'+coverage+'</p><details><summary>Diagnostic details: raw forces, configuration and contamination</summary><p>Build hashes and runtime snapshots: <a href="wheel_contact/contacts.jsonl">raw contact envelopes</a>. Alignment evidence: <a href="wheel_contact/slip_samples.jsonl">unique slip observations</a>. Configuration revisions can include numerical noise.</p>'+diagnostic+'<pre>'+esc(json.dumps(result.get('contamination', {}), indent=2))+'</pre></details></div></section>')
+    window = ('Entire warmup diagnostic window' if result.get('contamination', {}).get('measurement', {}).get('started') is False
+              else 'Entire measured window')
+    return ('<section id="wheel-slip"><div class="slip-summary"><h3>Overall Slip Summary</h3><p>'+window+': all unique eligible source observations, including partial laps and observations without spatial matches. Sample weighted; fractions are neither elapsed-time nor distance fractions. Lap and map controls do not change these tables.</p>'+''.join(tables)+'<p>'+coverage+'</p><details><summary>Diagnostic details: raw forces, configuration and contamination</summary><p>Build hashes and runtime snapshots: <a href="wheel_contact/contacts.jsonl">raw contact envelopes</a>. Alignment evidence: <a href="wheel_contact/slip_samples.jsonl">unique slip observations</a>. Configuration revisions can include numerical noise.</p>'+diagnostic+'<pre>'+esc(json.dumps(result.get('contamination', {}), indent=2))+'</pre></details></div></section>')

@@ -66,6 +66,28 @@ def test_interpolation_and_yaw_wrap(contact):
     assert s['xy'] == [2., 0.]
 
 
+def test_warmup_slip_is_visible_but_summary_remains_measured(contact, tmp_path):
+    a = c(contact, 1_000_000_000, order=1)
+    b = c(contact, 2_000_000_000, order=2)
+    b.value['sample_sequence'] += 1
+    a.value['wheels'][0]['wheel_hit']['forwardSlip'] = .9
+    b.value['wheels'][0]['wheel_hit']['forwardSlip'] = .1
+    for s in (a,b):
+        s.received_monotonic_ns = s.recorded_ns
+    data = Dataset(signals={'wheel_contact':[a,b]}, metadata={
+        'config': {'experiment':{'warmup_laps':1}},
+        'receipt_monotonic_domain':'collector_container_monotonic',
+        'motion_evidence':{'observed':True},
+        'motion_window':{'start_monotonic_ns':1_000_000_000,'end_monotonic_ns':3_000_000_000},
+        'measurement':{'started':True,'start_monotonic_ns':1_500_000_000,'end_monotonic_ns':3_000_000_000}})
+    result = analyze(data, tmp_path, {})
+    assert len(result['viewer']['samples']) == 2
+    assert result['metrics']['unique_source_samples']['value'] == 1
+    assert result['slip_summary']['forward']['front_left']['absolute_slip']['mean'] == .1
+    assert len((tmp_path/'contacts.jsonl').read_text().splitlines()) == 2
+    assert len((tmp_path/'slip_samples.jsonl').read_text().splitlines()) == 2
+
+
 @pytest.mark.parametrize('case', ['stale', 'duplicate', 'domain', 'segment', 'reset', 'independent_segments', 'missing', 'frame'])
 def test_rejected_associations(contact, case):
     data = dataset(contact)

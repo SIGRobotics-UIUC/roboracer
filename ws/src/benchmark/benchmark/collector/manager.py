@@ -264,8 +264,14 @@ def run(config, args, *, on_finalized=None):
         state['status'] = 'stopping'
         metadata['measurement'].setdefault('end_recorded_ns', node.get_clock().now().nanoseconds)
         metadata['measurement'].setdefault('end_monotonic_ns', time.monotonic_ns())
+        if 'motion_window' in metadata:
+            metadata['motion_window'].update(
+                end_recorded_ns=metadata['measurement']['end_recorded_ns'],
+                end_monotonic_ns=metadata['measurement']['end_monotonic_ns'])
         if NS+'collision_count' in latest:
             metadata['measurement']['end_collision_count'] = latest[NS+'collision_count'][1].data
+            if 'motion_window' in metadata:
+                metadata['motion_window']['end_collision_count'] = latest[NS+'collision_count'][1].data
         event('motion_inhibit')
         enable.publish(Bool(data=False))
         for name in ('controller', 'localization'):
@@ -448,6 +454,10 @@ def run(config, args, *, on_finalized=None):
         measuring = True
         state['status'] = 'warmup' if warmup else 'measuring'
         metadata['motion_enabled_utc'] = utc()
+        metadata['motion_window'] = {
+            'start_recorded_ns': node.get_clock().now().nanoseconds,
+            'start_monotonic_ns': time.monotonic_ns(),
+            'collision_baseline': collision0}
         if not warmup:
             metadata['measurement']['started'] = True
             metadata['measurement']['start_recorded_ns'] = node.get_clock().now().nanoseconds

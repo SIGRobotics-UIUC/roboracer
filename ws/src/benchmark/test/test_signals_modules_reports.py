@@ -58,11 +58,88 @@ def test_frozen_ros_time_does_not_mix_stopping_into_measurement():
     assert measurement_samples(data, 'pose') == []
 
 
+def test_report_includes_labeled_warmup_without_changing_measured_metrics(tmp_path):
+    from benchmark.analysis.modules.race_view import preserved_payload
+    reference(tmp_path)
+    def observed(t, value, **kw):
+        return sample(t, value, received_monotonic_ns=round(t*1e9), **kw)
+    data = Dataset(signals={
+        'pose': [observed(t, [t, .1, 0.]) for t in (.5, 1., 1.5, 2., 2.5, 3., 3.5)],
+        'odom': [observed(t, [0.,0.,0.,v,0.,0.]) for t,v in [(1.,1.),(1.5,1.),(2.5,3.),(3.,3.)]],
+        'lap_count': [observed(t, count, order=i) for i,(t,count) in enumerate([(1.,0),(2.,1),(3.,2)])],
+        'event': [observed(2.25, {'event':'lap_observed','native_count':1,'time_s':19.,'valid':True})],
+    }, assets={'raceline.csv': tmp_path/'raceline.csv'}, metadata={
+        'receipt_monotonic_domain': 'collector_container_monotonic',
+        'motion_evidence': {'observed':True},
+        'motion_window': {'start_monotonic_ns':1_000_000_000,'end_monotonic_ns':3_000_000_000},
+        'config': {'experiment':{'warmup_laps':1,'laps':1}},
+        'measurement': {'started':True,'start_monotonic_ns':2_000_000_000,'end_monotonic_ns':3_000_000_000,
+                        'completed_laps':1,'laps':[{'time_s':1.,'valid':True,'start_kind':'flying'}]}})
+    before = deepcopy(data.metadata)
+    view = preserved_payload(data, {})
+    assert len(view['samples']) == 5  # startup and stopping are excluded
+    assert [lap['label'] for lap in view['laps']] == ['Warmup lap 1','Measured lap 1']
+    assert [lap['warmup'] for lap in view['laps']] == [True,False]
+    assert view['laps'][0]['time_s'] == 19.
+    assert view['laps'][0]['included_in_statistics'] is False
+    assert view['laps'][1]['time_s'] == 1.
+    metrics = race(data, tmp_path, {})['metrics']
+    assert metrics['lap_count']['value'] == 1
+    assert metrics['lap_time']['value']['mean'] == 1.
+    assert metrics['wheel_forward_speed']['value']['mean'] == 3.
+    assert data.metadata == before
+
+
 def reference(tmp_path):
     rows = np.array([[0, 0, 0, -np.pi/2, 0, 2, 0], [10, 10, 0, 0, 0, 2, 0],
                      [20, 10, 10, np.pi/2, 0, 2, 0], [30, 0, 10, -np.pi, 0, 2, 0]])
     np.savetxt(tmp_path/'raceline.csv', rows, delimiter=';')
     return rows
+
+
+def test_warmup_collision_report_retains_motion_and_excludes_setup_stopping(tmp_path):
+    reference(tmp_path)
+    def observed(t, value):
+        return sample(t, value, received_monotonic_ns=round(t*1e9))
+    data = Dataset(signals={
+        'pose': [observed(t, [t, .1, 0.]) for t in (1., 2., 3., 4.)],
+        'odom': [observed(t, [t, 0., 0., 1., 0., 0.]) for t in (1., 2., 3., 4.)],
+        'collision_count': [observed(2., 7), observed(3., 8)],
+    }, assets={'raceline.csv': tmp_path/'raceline.csv'}, metadata={
+        'status': 'aborted', 'failure': 'collision',
+        'config': {'experiment': {'laps': 5, 'warmup_laps': 1}},
+        'motion_evidence': {'observed': True},
+        'receipt_monotonic_domain': 'collector_container_monotonic',
+        'measurement': {'started': False, 'completed_laps': 0, 'laps': []},
+        'motion_window': {'start_monotonic_ns': 2_000_000_000,
+                          'end_monotonic_ns': 3_000_000_000,
+                          'collision_baseline': 7, 'end_collision_count': 8}})
+    before = deepcopy(data.metadata)
+    result = race(data, tmp_path, {})
+    assert len(measurement_samples(data, 'pose')) == 2
+    assert result['metrics']['collision_count']['value'] == 1
+    assert result['metrics']['lap_count']['value'] == 0
+    assert result['metrics']['lap_time']['value'] is None
+    assert result['metrics']['wheel_forward_speed']['value']['mean'] == 1.
+    assert len(result['viewer']['samples']) == 2
+    assert result['viewer']['laps'][0]['complete'] is False
+    assert result['viewer']['laps'][0]['start_kind'] == 'warmup / interrupted'
+    assert data.metadata == before
+    assert any('Warmup diagnostic' in w for w in data.warnings)
+    data.signals['reset'] = [observed(3., 'collision count 7 -> 8')]
+    data.metadata['motion_window']['end_collision_count'] = 7
+    terminal = race(data, tmp_path, {})
+    assert terminal['metrics']['collision_count']['value'] == 1
+    assert any('preceded counter delivery' in w for w in terminal['warnings'])
+    data.signals['reset'] = [observed(3., 'collision count 7 -> 0')]
+    assert race(data, tmp_path, {})['metrics']['collision_count']['value'] is None
+    # A successful measured window takes precedence over the retained warmup.
+    data.metadata['measurement'].update(started=True, start_monotonic_ns=3_500_000_000,
+                                        end_monotonic_ns=4_500_000_000)
+    assert measurement_samples(data, 'pose') == [data.signals['pose'][-1]]
+    data.metadata['measurement']['started'] = False
+    data.metadata['motion_evidence']['observed'] = False
+    assert measurement_samples(data, 'pose') == []
 
 
 def test_known_projection_sign_tum_heading_and_frame_transform(tmp_path):
@@ -294,7 +371,7 @@ def test_true_absolute_tracking_errors_match_signed_values():
         assert absolute > 0
 
 
-def test_viewer_uses_exact_recorded_values_while_analysis_can_interpolate():
+def test_viewer_interpolates_missing_speeds_and_marks_only_interpolated_values():
     from benchmark.analysis.modules.race_view import payload
     rows = np.array([[0,0,0,-np.pi/2,0,2], [2,2,0,0,0,2],
                      [4,2,2,np.pi/2,0,2], [6,0,2,np.pi,0,2]])
@@ -302,14 +379,38 @@ def test_viewer_uses_exact_recorded_values_while_analysis_can_interpolate():
     odom = [sample(.98, [0,0,0,1,0,0]), sample(1.02, [0,0,0,3,0,0]),
             sample(1.05, [0,0,0,4,0,0])]
     truth = [sample(.98, [.3,0,0,1,0,0]), sample(1.02, [.5,0,0,3,0,0])]
-    view = payload(Dataset(signals={'pose': poses, 'odom': odom}), rows, truth, {})
+    requested = [sample(.9, [2., .1]), sample(1.2, [8., .2])]
+    view = payload(Dataset(signals={'pose': poses, 'odom': odom, 'requested_drive': requested}), rows, truth, {})
     speeds = view['signals']['Wheel odometry speed|m/s|Motion and commands|Speed']
-    assert speeds == [None, 4.]
+    assert speeds == [2., 4.]
+    assert view['interpolated_values']['Wheel odometry speed|m/s|Motion and commands|Speed'] == [True, False]
+    assert view['signals']['Controller request speed|m/s|Motion and commands|Speed'] == pytest.approx([4., 5.])
+    assert view['interpolated_values']['Controller request speed|m/s|Motion and commands|Speed'] == [True, True]
     assert view['samples'][0]['truth'] == [None, None]
     assert view['signals']['Localized pose heading|rad|Motion and commands|Heading'] == [3.1, -3.1]
     assert aligned_pose(truth, poses)[0, 0] == pytest.approx(.4)
     assert np.isnan(aligned_pose(truth, poses, interpolate=False)).all()
-    assert view['value_alignment'] == 'exact_recorded_timestamp'
+    assert view['value_alignment'] == 'exact_or_bracketed_speed_interpolation'
+    assert 'Wheel odometry speed|m/s|Motion and commands|Speed' not in view['interpolated_signals']
+    assert 'Localized pose heading|rad|Motion and commands|Heading' not in view['interpolated_signals']
+    assert 'Raceline heading|rad|Motion and commands|Heading' in view['interpolated_signals']
+    assert 'Effective spatial raceline target|m/s|Motion and commands|Speed' in view['interpolated_signals']
+    assert 'Estimated lateral|m|Tracking|Signed lateral error' in view['interpolated_signals']
+
+
+def test_display_speed_interpolation_never_extrapolates_or_crosses_resets(tmp_path):
+    from benchmark.analysis.modules.race_view import payload
+    rows = reference(tmp_path)
+    poses = [sample(t, [1., 0., 0.], segment=segment) for t, segment in
+             [(1., 0), (1.2, 0), (1.4, 0), (1.6, 1), (2., 1)]]
+    odom = [sample(1.1, [0,0,0,2,0,0]), sample(1.5, [0,0,0,6,0,0]),
+            sample(1.9, [0,0,0,8,0,0], segment=1)]
+    view = payload(
+        Dataset(signals={'pose': poses, 'odom': odom}), rows, [], {})
+    assert view['signals']['Wheel odometry speed|m/s|Motion and commands|Speed'] == pytest.approx([None, 3., 5., None, None])
+    assert view['samples'][1]['continuous'] is False
+    assert view['samples'][1]['connected'] is True
+    assert view['samples'][3]['connected'] is False
 
 
 def test_exact_alignment_still_rejects_duplicates_and_other_segments():

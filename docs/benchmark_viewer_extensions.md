@@ -50,6 +50,7 @@ An observation supplies:
     'xy': [1.0, 2.0],        # map-frame vehicle position, or None
     'heading': 0.1, 'd': 4.2,  # saved-reference progress in metres, or None
     'continuous': False,      # false breaks the preceding connection
+    'connected': True,        # optional display connection across time gaps; false at resets
     'details': [('Evidence label', 'Recorded evidence value')],
 }
 ```
@@ -60,6 +61,24 @@ computed from the entire contribution, across all laps and wheels, before any
 rendering reduction; use `diverging` with symmetric bounds for signed quantities,
 or `sequential` for nonnegative quantities. The shared numeric legend identifies
 gray/unavailable observations. Markers locate vehicles, not physical contacts.
+
+Plot and track lines connect across time gaps, including gaps over 100 ms, within
+the same increasing clock segment. Resets, reference wraps and unavailable
+positions still split lines; genuinely isolated observations retain markers.
+The optional `connected` flag controls display connections independently of the
+strict `continuous` timestamp-gap diagnostic. A viewer contribution may set `interpolated_signals` to a
+list of its signal keys whose values depend on interpolation. Their legend and
+cursor labels render in italics; direct recorded values retain regular text.
+The host marks interpolated reference headings/speeds and tracking errors based
+on the interpolated reference. For mixed direct/interpolated signals, set
+`interpolated_values` to a mapping from signal key to a Boolean per observation.
+Only the interpolated observation's cursor label uses italics; its legend stays
+regular. Missing controller-request and wheel-odometry speeds are interpolated
+between bracketing recorded samples in the same verified clock segment/domain,
+even across time gaps over 100 ms. Direct values win, duplicate timestamps remain
+ambiguous, and there is no extrapolation or interpolation across resets. Other
+telemetry retains exact alignment. Display interpolation leaves raw data and
+numerical metric policies unchanged.
 
 Extension observations have their own namespace (`extension`, `observationIndex`,
 `observationStamp`) in `window.benchmarkReport` selection state. Base pose indexes
