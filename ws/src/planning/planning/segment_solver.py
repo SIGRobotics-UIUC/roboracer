@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-SOLVE_TIMEOUT = 20.0   # s: longer than any solve (MAX_SOLVE is the proof budget per side), so a hang
+SOLVE_TIMEOUT = 60.0   # s: a hang. Only once the process has answered (see watchdog): its first solve is cold
 LOG_PATH = '/tmp/segment_solver.log'
 
 
@@ -22,6 +22,7 @@ class Solver:
         self.log, self.tum_python, self.driver = log, tum_python, driver
         self.restart_after, self.solve_timeout, self.log_path = restart_after, solve_timeout, log_path
         self.proc, self.count, self.err, self.since = None, 0, None, 0.0
+        self.answered = 0          # responses from the current process: 0 = still cold (no watchdog yet)
         self.jobs, self.done = queue.Queue(), queue.Queue()
         self.busy = False
         threading.Thread(target=self.run, daemon=True).start()
@@ -32,7 +33,7 @@ class Solver:
         self.err = open(self.log_path, 'a')
         self.proc = subprocess.Popen([self.tum_python, '-I', self.driver, '--serve'], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=self.err, text=True)
-        self.count = 0
+        self.count, self.answered = 0, 0
 
     def run(self):
         while True:
@@ -46,6 +47,7 @@ class Solver:
                 self.proc.stdin.flush()
                 line = self.proc.stdout.readline()
                 self.count += 1
+                self.answered += 1
                 resp = json.loads(line) if line else {'error': 'the solver process ended'}
             except (OSError, ValueError) as e:
                 resp = {'error': str(e)}
@@ -57,8 +59,11 @@ class Solver:
 
     def watchdog(self):
         """A solve running past solve_timeout s: the process is killed, its readline ends, that solve reports an
-        error and the next one starts a fresh process. Returns True when it killed one."""
-        if not self.busy or self.proc is None or self.proc.poll() is not None:
+        error and the next one starts a fresh process. Returns True when it killed one.
+
+        Not before the process has answered once: the first solve of a process builds its solvers (seconds on
+        the car's machine, the track and a solver per window length), and killing that would loop forever."""
+        if not self.busy or self.answered == 0 or self.proc is None or self.proc.poll() is not None:
             return False
         if time.monotonic() - self.since <= self.solve_timeout:
             return False

@@ -68,6 +68,7 @@ def test_close_kills_the_process_and_closes_the_log(solver):
 
 def test_a_solve_past_the_timeout_is_killed_and_logged(solver, procs):
     solver.start()
+    solver.answered = 1   # warm: the watchdog is armed
     solver.busy, solver.since = True, time.monotonic() - 6.0
     assert solver.watchdog() is True
     assert procs[-1].killed
@@ -94,3 +95,25 @@ def test_a_process_already_dead_is_not_killed_again(solver, procs):
     procs[-1].killed = True
     assert solver.watchdog() is False
     assert solver.log.errors == []
+
+
+def test_a_cold_first_solve_is_not_killed_however_long_it_runs(solver, procs):
+    solver.start()   # the process has not answered yet: its first solve builds the solvers
+    solver.busy, solver.since = True, time.monotonic() - 600.0
+    assert solver.watchdog() is False
+    assert not procs[-1].killed
+
+
+def test_a_hang_after_the_first_answer_is_killed(solver, procs):
+    solver.start()
+    solver.answered = 1
+    solver.busy, solver.since = True, time.monotonic() - 600.0
+    assert solver.watchdog() is True
+    assert procs[-1].killed
+
+
+def test_a_restarted_process_is_cold_again(solver, procs):
+    solver.start()
+    solver.answered = 5
+    solver.start()   # a restart: the fresh process builds its solvers again
+    assert solver.answered == 0
