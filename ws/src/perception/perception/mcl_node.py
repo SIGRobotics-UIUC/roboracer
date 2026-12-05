@@ -156,7 +156,7 @@ class MclNode(Node):
                                             max_dist=p('max_dist', 2.0).value)
         self.force_adaptive_resample = p('force_adaptive_resample', False).value
         self.pf = ParticleFilter(
-            adaptive_particles=p('adaptive_particles', True).value,
+            adaptive_particles=p('adaptive_particles', False).value,
             min_particles=p('min_particles', 300).value, max_particles=p('max_particles', 2000).value,
             pf_err=p('pf_err', 0.05).value, pf_z=p('pf_z', 0.99).value,
             kld_bin_xy=p('kld_bin_xy', 0.20).value, kld_bin_yaw=p('kld_bin_yaw', 0.10).value,

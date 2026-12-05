@@ -82,7 +82,7 @@ def generate_launch_description():
         DeclareLaunchArgument('controller', default_value='pure_pursuit'),
         DeclareLaunchArgument('avoid', default_value='false',
                               description='avoid obstacles the map did not have (obstacle_spliner_node)'),
-        DeclareLaunchArgument('adaptive_particles', default_value='true', description='MCL KLD sampling'),
+        DeclareLaunchArgument('adaptive_particles', default_value='false', description='MCL KLD sampling (experimental; off = fixed MCL)'),
         DeclareLaunchArgument('particles', default_value='1000', description='MCL initial/fixed population'),
         DeclareLaunchArgument('localizer', default_value='cartographer',
                               description='cartographer: pure localization on map.pbstream; mcl: particle filter on map.yaml'),

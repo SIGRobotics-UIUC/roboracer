@@ -5,7 +5,7 @@ TF map -> odom, /localized_pose (once the particle cloud has converged), /mcl/pa
 Same outputs as localization.launch.py, so control race.launch.py works with either (localizer:=mcl).
 Never run it together with localization.launch.py: both publish map -> odom.
 Parameters: config/mcl.yaml. Fixed baseline: adaptive_particles:=false particles:=1000.
-Experimental KLD mode: adaptive_particles:=true (default).
+Experimental KLD mode: adaptive_particles:=true (opt-in; not validated on a drive).
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -21,7 +21,7 @@ def generate_launch_description():
         SetParameter(name='use_sim_time', value=ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)),
         DeclareLaunchArgument('track', description='track name, loads tracks/<track>/map.yaml'),
         DeclareLaunchArgument('particles', default_value='1000', description='number of particles'),
-        DeclareLaunchArgument('adaptive_particles', default_value='true', description='enable KLD population'),
+        DeclareLaunchArgument('adaptive_particles', default_value='false', description='enable KLD population (experimental)'),
         DeclareLaunchArgument('force_adaptive_resample', default_value='false'),
         Node(package='perception', executable='mcl_node', name='mcl', output='screen',
              parameters=[PathJoinSubstitution([FindPackageShare('perception'), 'config', 'mcl.yaml']), {
