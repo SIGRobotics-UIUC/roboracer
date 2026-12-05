@@ -156,6 +156,9 @@ def test_steering_rate_is_limited():
     assert rate_limit(0.2, -0.5, 1.5, 0.1) == pytest.approx(0.05)
     assert rate_limit(0.1, 0.12, 1.5, 0.1) == pytest.approx(0.12)     # small changes pass through
     assert rate_limit(0.0, 0.5, 0.0, 0.1) == 0.5                      # disabled
+    assert rate_limit(0.1, 0.9, 1.5, 0.0) == 0.1                      # duplicate stamp: hold, do not snap
+    assert rate_limit(0.1, 0.9, 1.5, -0.01) == 0.1                    # out-of-order stamp: hold
+    assert rate_limit(0.0, 0.5, 1.5, 2.0) == pytest.approx(0.3)       # after a 2 s scan gap: at most 0.2 s of motion
 
 
 def corridor_scan(left, right, n=1080, angle_min=-2.35619, inc=0.004363323, range_max=10.0):
@@ -407,7 +410,7 @@ def test_turns_into_a_hairpin_at_full_lock_before_the_wall(run):
     # Regression (SRL 2025 ICRA): the side beams hit the outside wall ahead, the measured width collapsed and the
     # corner turn faded out; the car drove straight into the wall. The width must hold and the turn reach full
     # lock while the wall is still about half a track width away.
-    driver, _ = run()
+    driver, _ = run('hairpin_enabled:=true')
     driver.drive(1.0, 1.0, n=30)                              # learn the 2 m width on the straight
     steering = [driver.drive_scan(lambda d=d: left_hairpin(d), n=6, what=f'hairpin {d} m').steering_angle
                 for d in (2.4, 2.0, 1.6, 1.3, 1.0)]
@@ -422,6 +425,7 @@ def test_drives_through_the_recorded_u_turn_hairpin(ros, speed):
     # into the outside wall at every one of these speeds; it must come round into the return lane, clear of walls.
     node = WallFollower()
     node.speed = speed
+    node.hairpin_enabled = True    # U-turns are off by default
     try:
         back_in_return_lane = lambda x, y, yaw: x < -1.0 and y > 1.2 and math.cos(yaw) < -0.8  # noqa: E731
         outcome, seconds, min_clear = drive_closed_loop(node, walls(HAIRPIN_OUTSIDE, HAIRPIN_DIVIDER),
@@ -445,6 +449,7 @@ def test_u_turns_round_a_wall_end(ros, lane, thick, depth, side, speed):
     segments, (y_in, y_back) = wall_end_u_turn(lane, thick, depth, side)
     node = WallFollower()
     node.speed = speed
+    node.hairpin_enabled = True    # U-turns are off by default
     try:
         in_return_lane = lambda x, y, yaw: x < -2.0 and -side * y > -y_in and math.cos(yaw) < -0.8  # noqa: E731
         outcome, seconds, min_clear = drive_closed_loop(node, segments, in_return_lane, x=-4.5, y=0.0, yaw=0.0,
@@ -462,6 +467,7 @@ def test_takes_an_s_bend_round_a_wall_end_not_the_dead_end_behind_it(ros, speed)
     # and hit the outside wall on every lap; the followers before this crash here at each of these speeds.
     node = WallFollower()
     node.speed = speed
+    node.hairpin_enabled = True    # U-turns are off by default
     try:
         in_top_lane = lambda x, y, yaw: x < -1.0 and y > 3.9  # noqa: E731
         outcome, seconds, min_clear = drive_closed_loop(

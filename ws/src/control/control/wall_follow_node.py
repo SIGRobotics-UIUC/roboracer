@@ -196,12 +196,15 @@ def orbit_steering(tip, side, radius, wheelbase, gain, max_steer):
     return side * min(math.atan(wheelbase * curvature), max_steer)
 
 
-def rate_limit(previous, target, max_rate, dt):
-    """target, moved from previous by at most max_rate * dt (no limit without a previous command, a positive
-    dt or a positive max_rate)."""
-    if previous is None or dt <= 0.0 or max_rate <= 0.0:
+def rate_limit(previous, target, max_rate, dt, max_dt=0.2):
+    """target, moved from previous by at most max_rate * min(dt, max_dt) (no limit without a previous command or a
+    positive max_rate). dt <= 0 (a repeated scan stamp) holds the previous command: snapping to target there is what
+    turned a duplicate stamp into a 0.52 rad steering jump. A gap longer than max_dt moves no more than max_dt's worth."""
+    if previous is None or max_rate <= 0.0:
         return target
-    step = max_rate * dt
+    if dt <= 0.0:
+        return previous
+    step = max_rate * min(dt, max_dt)
     return min(previous + step, max(previous - step, target))
 
 
@@ -240,6 +243,9 @@ class WallFollower(Node):
         # beams between these angles on each side compare how open the two sides are (the turn goes to the more open)
         self.open_min = math.radians(p('open_min_deg', 20.0).value)
         self.open_max = math.radians(p('open_max_deg', 110.0).value)
+        # Off by default: hairpins are unvalidated on the car and in the sim. With it off, no new U-turn starts; the
+        # track-width measurement and the open-side sector below stay on (they change every --wall-follow mapping run).
+        self.hairpin_enabled = bool(p('hairpin_enabled', False).value)
         # A hairpin (the inside wall ends beside the car, with a wall ahead): a U-turn round the end of that wall,
         # which has to start there, long before the usual distances, which scale with the track width (SRL 2025
         # ICRA's top-left hairpin, 1.35 m lane: the wall ahead was 3.2 m away where the turn had to start; it began
@@ -395,7 +401,7 @@ class WallFollower(Node):
         end = None if self.hairpin else hairpin_tip(ranges, angles, open_side, self.laser_x, self.max_range)
         wall_end_near = end is not None and math.hypot(*end) <= self.hairpin_tip_max
         side = hairpin_side(self.hairpin, open_side, open_range, front, width, self.hairpin_open_widths, hairpin_start,
-                            self.hairpin_armed and wall_end_near and open_side != self.hairpin_dropped,
+                            self.hairpin_enabled and self.hairpin_armed and wall_end_near and open_side != self.hairpin_dropped,
                             self.hairpin_turned, self.hairpin_max_turn, other_way or no_progress)
         if self.hairpin and not side and (other_way or self.hairpin_turned >= self.hairpin_max_turn):
             self.hairpin_armed = False
