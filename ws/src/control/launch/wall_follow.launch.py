@@ -27,6 +27,8 @@ def generate_launch_description():
         DeclareLaunchArgument('track_width', default_value='1.2',
                               description='initial track width [m], until both walls are seen (then measured)'),
         DeclareLaunchArgument('debug', default_value='false', description='log wall distances and steering'),
+        DeclareLaunchArgument('hairpin_enabled', default_value='false',
+                              description='allow U-turns round a wall end (unvalidated on the car; off by default)'),
         Node(
             package='control',
             executable='wall_follow_node',
@@ -39,6 +41,7 @@ def generate_launch_description():
                 'pose_topic': LaunchConfiguration('pose_topic'),
                 'track_width': ParameterValue(LaunchConfiguration('track_width'), value_type=float),
                 'debug': ParameterValue(LaunchConfiguration('debug'), value_type=bool),
+                'hairpin_enabled': ParameterValue(LaunchConfiguration('hairpin_enabled'), value_type=bool),
             }],
         ),
     ])
