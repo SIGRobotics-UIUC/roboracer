@@ -520,7 +520,9 @@ def test_a_burst_of_re_anchors_pauses_them_and_checks_in_the_background(car, mon
     import perception.mcl_node as mcl_node
     from types import SimpleNamespace
     clock = [mcl_node.time.monotonic()]
-    monkeypatch.setattr(mcl_node, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    # perf_counter only times the filter update for diagnostics: keep the real one
+    monkeypatch.setattr(mcl_node, 'time', SimpleNamespace(monotonic=lambda: clock[0],
+                                                          perf_counter=mcl_node.time.perf_counter))
     for _ in range(3):
         c.node.reanchor(c.node.pf.estimate(), None, 'test')
     assert c.node.burst and c.node.hold_until > 0.0
