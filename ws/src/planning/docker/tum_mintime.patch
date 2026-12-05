@@ -17,7 +17,7 @@ index cd5b755..d598cf2 100644
  
  def opt_mintime(reftrack: np.ndarray,
                  coeffs_x: np.ndarray,
-@@ -65,6 +69,22 @@ def opt_mintime(reftrack: np.ndarray,
+@@ -65,6 +69,25 @@ def opt_mintime(reftrack: np.ndarray,
  
      no_points_orig = reftrack.shape[0]
  
@@ -36,6 +36,9 @@ index cd5b755..d598cf2 100644
 +    seg = pars["optim_opts"].get("segment")
 +    if seg is not None and (pars["optim_opts"]["step_non_reg"] > 0 or pars["pwr_params_mintime"]["pwr_behavior"]):
 +        raise ValueError("segment: needs step_non_reg = 0 and pwr_behavior = false")
++    if seg is not None and pars["optim_opts"]["warm_start"]:
++        # the segment solver is built without the parameter vector p, which warm start needs
++        raise ValueError("segment: warm_start is not supported (set warm_start: false)")
 +
      if pars["optim_opts"]["step_non_reg"] > 0:
          reftrack, discr_points = tph.nonreg_sampling.nonreg_sampling(track=reftrack,

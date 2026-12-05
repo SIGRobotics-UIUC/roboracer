@@ -109,6 +109,14 @@ def approach(x, target, step):
     return min(x + step, target) if x < target else max(x - step, target)
 
 
+MAX_STEP = 0.2   # s: a stall (rclpy spin, terminal) must not jump the speed to its target in one step
+
+
+def capped_dt(elapsed):
+    """The time step for car.step: the time since the last step, at most MAX_STEP s."""
+    return min(max(elapsed, 0.0), MAX_STEP)
+
+
 class Smoother:
     """Turns held keys into a speed and steering command with game-style rate limits."""
 
@@ -289,7 +297,7 @@ def main():
                 return (held_until.get(pos, 0.0) >= now) - (held_until.get(neg, 0.0) >= now)
 
             yaw, v = fresh('yaw', now), fresh('v', now)
-            speed, steer = car.step(now - last_t, axis('w', 's'), axis('a', 'd'),
+            speed, steer = car.step(capped_dt(now - last_t), axis('w', 's'), axis('a', 'd'),
                                     yaw_rate=yaw if car.slip_decel > 0 and v is not None else None, v=v)
             last_t = now
             publish(speed, steer)

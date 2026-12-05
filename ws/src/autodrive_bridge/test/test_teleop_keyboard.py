@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from autodrive_bridge.teleop_keyboard import Smoother, handle_keys, split_escape
+from autodrive_bridge.teleop_keyboard import MAX_STEP, Smoother, capped_dt, handle_keys, split_escape
 
 
 @pytest.fixture
@@ -193,3 +193,16 @@ def test_escape_cut_off_between_reads(car):
     keys(text, 0.0, held, car)
     assert set(held) == {'s'}
     assert split_escape('\x1b') == ('', '\x1b') and split_escape('\x1bO') == ('', '\x1bO')
+
+
+def test_a_normal_step_is_passed_as_it_is():
+    assert capped_dt(0.05) == pytest.approx(0.05)
+
+
+def test_a_stall_is_one_capped_step():
+    # a 3 s stall must not move the speed to its target in one step: at most MAX_STEP
+    assert capped_dt(3.0) == pytest.approx(MAX_STEP)
+
+
+def test_a_negative_elapsed_time_is_zero():
+    assert capped_dt(-1.0) == 0.0

@@ -23,11 +23,8 @@ Publishes /segments/lines (std_msgs/String, JSON: {"status": text, "lines": [{"s
 import json
 import math
 import os
-import queue
 import re
-import subprocess
 import tempfile
-import threading
 
 import numpy as np
 import rclpy
@@ -36,6 +33,7 @@ from std_msgs.msg import String
 from planning.build_raceline import default_config
 from planning.obstacle_spliner_node import CAR_EXEMPT, FROM_CAR_BLEND, HOLD_OBSTACLE, HOLD_WALL, ObstacleSpliner, seconds
 from planning.raceline import TUM_PYTHON, read_raceline
+from planning.segment_solver import Solver
 
 DRIVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tum_segment.py')
 MODES = ('A', 'B', 'C')
@@ -65,47 +63,6 @@ def plan_offsets(project, s_rail, lap, rows):
     return out
 
 
-class Solver:
-    """tum_segment.py --serve in the TUM venv: one request at a time, on a thread."""
-
-    def __init__(self, log):
-        self.log, self.proc, self.count = log, None, 0
-        self.jobs, self.done = queue.Queue(), queue.Queue()
-        self.busy = False
-        threading.Thread(target=self.run, daemon=True).start()
-
-    def start(self):
-        err = open('/tmp/segment_solver.log', 'a')
-        self.proc = subprocess.Popen([TUM_PYTHON, '-I', DRIVER, '--serve'], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=err, text=True)
-        self.count = 0
-
-    def run(self):
-        while True:
-            tag, req = self.jobs.get()
-            try:
-                if self.proc is None or self.proc.poll() is not None or self.count >= RESTART_AFTER:
-                    if self.proc is not None:
-                        self.proc.kill()
-                    self.start()
-                self.proc.stdin.write(json.dumps(req) + '\n')
-                self.proc.stdin.flush()
-                line = self.proc.stdout.readline()
-                self.count += 1
-                resp = json.loads(line) if line else {'error': 'the solver process ended'}
-            except (OSError, ValueError) as e:
-                resp = {'error': str(e)}
-            self.done.put((tag, resp))
-
-    def submit(self, tag, req):
-        self.busy = True
-        self.jobs.put((tag, req))
-
-    def close(self):
-        if self.proc is not None:
-            self.proc.kill()
-
-
 class SegmentPlanner(ObstacleSpliner):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -128,7 +85,7 @@ class SegmentPlanner(ObstacleSpliner):
         with os.fdopen(fd, 'w') as f:
             f.write(re.sub(r'"stepsize_reg": 0\.2', f'"stepsize_reg": {step}', ini))
         self.lines_pub = self.create_publisher(String, '/segments/lines', 10)
-        self.solvers = [Solver(self.get_logger()) for _ in range(SOLVERS)]
+        self.solvers = [Solver(self.get_logger(), TUM_PYTHON, DRIVER, RESTART_AFTER) for _ in range(SOLVERS)]
         self.plans, self.next_id = [], 0
         self.car_v, self.status = 0.0, 'no obstacle'
         self.last_pose = None
@@ -194,6 +151,7 @@ class SegmentPlanner(ObstacleSpliner):
 
     def take_results(self):
         for solver in self.solvers:
+            solver.watchdog()   # a hung solve is killed: its error comes back below, and the solver restarts
             while not solver.done.empty():
                 (pid, mode), resp = solver.done.get()
                 solver.busy = False
@@ -361,6 +319,10 @@ def main():
     finally:
         for solver in node.solvers:
             solver.close()
+        try:   # the temp config made at start (SegmentPlanner.__init__)
+            os.remove(node.ini)
+        except OSError:
+            pass
         node.destroy_node()
         rclpy.try_shutdown()
 
