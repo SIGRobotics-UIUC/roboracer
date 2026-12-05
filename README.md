@@ -162,9 +162,13 @@ python3 scripts/localization_report.py log/localization_benchmark/<folder> ... -
 `--slip mild|strong` (or `scale_bias=..,scale_std=..,yaw_bias=..,yaw_std=..,lateral=..,tau=..`) simulates wheel
 slip on the odometry both localizers use, through `wheel_odom`'s `slip_*` parameters
 (`autodrive_bridge/odom_degrade.py`): wheelspin and lock-up (distance read too long or short), a yaw rate that
-over- or under-reads in corners, and the sideways slide wheel odometry never sees. The benchmark sets it before each
-race (the same noise for every localizer's repeat n) and switches it off after; all zero, the default, is off.
-Even without slip the sim's `/odom` drifts about 5-6 % (mostly heading); `mild` takes it to ~8 %, `strong` to ~16 %.
+over- or under-reads in corners, and the sideways slide wheel odometry never sees (`lateral` is in seconds: the
+sideways metres are `lateral x speed x yaw change`). The benchmark sets it before each race and switches it off after;
+all zero, the default, is off. Each repeat n uses seed n, so repeat n of every localizer sees the same random
+sequence, but the drift is sampled per odometry frame, so the noise differs with the odometry rate.
+Slip only changes what `/odom` reports. The simulated car does not slip, so this measures how a localizer copes with
+bad odometry, not real tyre slip. The drift of the sim's own `/odom` is not measured here; treat any % figure as
+unverified until a run records it.
 
 Results on Porto (2026-11-08): [docs/reports/localization_benchmark_20261108](docs/reports/localization_benchmark_20261108/README.md).
 

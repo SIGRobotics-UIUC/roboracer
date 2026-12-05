@@ -48,3 +48,17 @@ def test_same_seed_same_noise():
 
 def test_no_time_step_passes_through():
     assert OdomDegrader(scale_bias=0.1).step(0.1, 0.0, 0.0) == (0.1, 0.0, 0.0)
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'scale_bias': float('nan')}, {'yaw_std': float('inf')}, {'lateral': float('-inf')}, {'tau': float('nan')},
+])
+def test_non_finite_parameters_are_refused(kwargs):
+    with pytest.raises(ValueError, match='finite'):
+        OdomDegrader(**kwargs)
+
+
+@pytest.mark.parametrize('kwargs', [{'scale_std': -0.1}, {'yaw_std': -1.0}, {'scale_bias': -1.0}, {'yaw_bias': -2.0}])
+def test_out_of_range_parameters_are_refused(kwargs):
+    with pytest.raises(ValueError):
+        OdomDegrader(**kwargs)

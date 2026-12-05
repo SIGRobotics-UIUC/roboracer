@@ -9,10 +9,12 @@ of a car whose tyres slip. OdomDegrader corrupts each odometry step the way slip
   yaw        dyaw * (1 + yaw_bias + e_y)     the yaw source over- or under-reads in corners (a bicycle model
                                              when the car understeers); e_y like e_s, std yaw_std
   sideways   lateral * speed * dyaw          the car slides out of a corner, which wheel odometry never
-                                             sees: the odometry moves inward by this much relative to the car
+                                             sees: the odometry moves inward by this much relative to the car.
+                                             Units: lateral [s], speed [m/s], dyaw [rad] -> metres
 
 All off (zero) by default: then step() returns its input unchanged. Only the localization benchmark
 (scripts/localization_benchmark.py --slip) turns it on, through wheel_odom's slip_* parameters.
+Slip only changes what /odom reports; the simulated car itself does not slip.
 """
 import math
 
@@ -21,11 +23,26 @@ import numpy as np
 PARAMS = ('scale_bias', 'scale_std', 'yaw_bias', 'yaw_std', 'lateral', 'tau')
 
 
+def _checked(name, value):
+    """Float parameter; NaN and inf are refused (they would publish NaN odometry)."""
+    v = float(value)
+    if not math.isfinite(v):
+        raise ValueError(f'slip {name} must be finite, got {value!r}')
+    return v
+
+
 class OdomDegrader:
     def __init__(self, scale_bias=0.0, scale_std=0.0, yaw_bias=0.0, yaw_std=0.0, lateral=0.0, tau=0.5, seed=0):
-        self.scale_bias, self.scale_std = float(scale_bias), float(scale_std)
-        self.yaw_bias, self.yaw_std = float(yaw_bias), float(yaw_std)
-        self.lateral, self.tau = float(lateral), max(1e-3, float(tau))
+        scale_bias, scale_std = _checked('scale_bias', scale_bias), _checked('scale_std', scale_std)
+        yaw_bias, yaw_std = _checked('yaw_bias', yaw_bias), _checked('yaw_std', yaw_std)
+        lateral, tau = _checked('lateral', lateral), _checked('tau', tau)
+        if scale_std < 0 or yaw_std < 0:
+            raise ValueError('slip scale_std and yaw_std must be >= 0')
+        if scale_bias <= -1 or yaw_bias <= -1:
+            raise ValueError('slip scale_bias and yaw_bias must be > -1 (a negative distance or yaw factor)')
+        self.scale_bias, self.scale_std = scale_bias, scale_std
+        self.yaw_bias, self.yaw_std = yaw_bias, yaw_std
+        self.lateral, self.tau = lateral, max(1e-3, tau)
         self.rng = np.random.default_rng(int(seed))
         # start each drifting error from its stationary distribution
         self.e_s = self.rng.normal(0.0, self.scale_std) if self.scale_std > 0 else 0.0

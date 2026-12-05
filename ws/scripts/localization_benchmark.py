@@ -15,7 +15,8 @@ Recorded per run (log/localization_benchmark/<UTC time>/<localizer>_<n>.csv): /l
 
 --slip simulates wheel slip on the odometry both localizers use (wheel_odom's slip_* parameters, see
 autodrive_bridge/odom_degrade.py): a preset (mild, strong) or scale_bias=..,scale_std=..,yaw_bias=..,
-yaw_std=..,lateral=..,tau=.. . Repeat n of every localizer gets the same slip noise (seed n). The slip is set
+yaw_std=..,lateral=..,tau=.. . Repeat n of every localizer uses seed n; the drift is sampled per odometry frame,
+so the noise differs with the odometry rate. Slip only changes /odom (the sim car does not slip). The slip is set
 just before each race and switched off after it (also on Ctrl-C), and stored in meta.json.
 
 Scores per run (summary.txt, summary.json):
