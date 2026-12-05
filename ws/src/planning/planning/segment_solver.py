@@ -11,16 +11,19 @@ import subprocess
 import threading
 import time
 
-SOLVE_TIMEOUT = 60.0   # s: a hang. Only once the process has answered (see watchdog): its first solve is cold
+SOLVE_TIMEOUT = 60.0   # s: a hang, once the process has answered (its first solve is cold, see watchdog)
+COLD_TIMEOUT = 300.0   # s: a hang in a cold process's first solve: far above a cold solve, so it still ends
 LOG_PATH = '/tmp/segment_solver.log'
 
 
 class Solver:
     """tum_segment.py --serve in the TUM venv: one request at a time, on a thread."""
 
-    def __init__(self, log, tum_python, driver, restart_after, solve_timeout=SOLVE_TIMEOUT, log_path=LOG_PATH):
+    def __init__(self, log, tum_python, driver, restart_after, solve_timeout=SOLVE_TIMEOUT, log_path=LOG_PATH,
+                 cold_timeout=COLD_TIMEOUT):
         self.log, self.tum_python, self.driver = log, tum_python, driver
         self.restart_after, self.solve_timeout, self.log_path = restart_after, solve_timeout, log_path
+        self.cold_timeout = cold_timeout
         self.proc, self.count, self.err, self.since = None, 0, None, 0.0
         self.answered = 0          # responses from the current process: 0 = still cold (no watchdog yet)
         self.jobs, self.done = queue.Queue(), queue.Queue()
@@ -58,16 +61,18 @@ class Solver:
         self.jobs.put((tag, req))
 
     def watchdog(self):
-        """A solve running past solve_timeout s: the process is killed, its readline ends, that solve reports an
-        error and the next one starts a fresh process. Returns True when it killed one.
+        """A solve running too long: the process is killed, its readline ends, that solve reports an error and the
+        next one starts a fresh process. Returns True when it killed one.
 
-        Not before the process has answered once: the first solve of a process builds its solvers (seconds on
-        the car's machine, the track and a solver per window length), and killing that would loop forever."""
-        if not self.busy or self.answered == 0 or self.proc is None or self.proc.poll() is not None:
+        A warm process: solve_timeout. A cold one (no answer yet: its first solve builds the solvers, seconds on the
+        car's machine) gets the longer cold_timeout, so a cold hang still ends and a cold solve is not killed."""
+        if not self.busy or self.proc is None or self.proc.poll() is not None:
             return False
-        if time.monotonic() - self.since <= self.solve_timeout:
+        limit = self.solve_timeout if self.answered else self.cold_timeout
+        if time.monotonic() - self.since <= limit:
             return False
-        self.log.error(f'solver hung for over {self.solve_timeout:.0f} s: killed, restarting it')
+        self.log.error(f'solver hung for over {limit:.0f} s ({"warm" if self.answered else "cold"}): killed, '
+                       'restarting it')
         self.proc.kill()
         return True
 

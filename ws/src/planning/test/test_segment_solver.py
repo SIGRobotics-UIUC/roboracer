@@ -97,17 +97,24 @@ def test_a_process_already_dead_is_not_killed_again(solver, procs):
     assert solver.log.errors == []
 
 
-def test_a_cold_first_solve_is_not_killed_however_long_it_runs(solver, procs):
+def test_a_cold_first_solve_is_not_killed_within_the_cold_timeout(solver, procs):
     solver.start()   # the process has not answered yet: its first solve builds the solvers
-    solver.busy, solver.since = True, time.monotonic() - 600.0
+    solver.busy, solver.since = True, time.monotonic() - 100.0
     assert solver.watchdog() is False
     assert not procs[-1].killed
+
+
+def test_a_cold_hang_is_killed_after_the_cold_timeout(solver, procs):
+    solver.start()   # no answer ever: the cold ceiling still ends it
+    solver.busy, solver.since = True, time.monotonic() - 400.0
+    assert solver.watchdog() is True
+    assert procs[-1].killed
 
 
 def test_a_hang_after_the_first_answer_is_killed(solver, procs):
     solver.start()
     solver.answered = 1
-    solver.busy, solver.since = True, time.monotonic() - 600.0
+    solver.busy, solver.since = True, time.monotonic() - 100.0
     assert solver.watchdog() is True
     assert procs[-1].killed
 
