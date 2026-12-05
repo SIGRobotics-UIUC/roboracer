@@ -826,8 +826,15 @@ class ObstacleSpliner(Node):
             else:
                 others.append((near, far, d_pts.min(), d_pts.max()))
         rel = (self.s - ego_s + self.lap / 2) % self.lap - self.lap / 2
-        ego_d = float(self.project([position.x, position.y])[1][0])
         stamp = seconds(scan.header.stamp)
+        # the car where this tick's scan-to-map correction puts it: the frame the clusters are in. Every path starts
+        # at ego_d, so the raw pose's error would otherwise move the path by as much, towards what it passes
+        car = np.array([position.x, position.y])
+        if self.last_align is not None and self.last_align[0] == stamp:
+            (dx, dy, dyaw), centre = self.last_align[1], self.last_align[3]
+            c, s = math.cos(dyaw), math.sin(dyaw)
+            car = centre + [dx, dy] + np.array([[c, -s], [s, c]]) @ (car - centre)
+        ego_d = float(self.project(car)[1][0])
         first = int(np.argmin(np.where(rel >= 0.0, rel, np.inf)))
         off_line = yaw_of(self.pose.pose.orientation) - math.atan2(self.tan[first, 1], self.tan[first, 0])
         slope = float(np.clip(math.tan(math.atan2(math.sin(off_line), abs(math.cos(off_line)) + 1e-6)), -0.5, 0.5))
