@@ -220,3 +220,43 @@ def test_from_raceline_matches_its_own_s_column():
     assert np.allclose(d, 0, atol=5e-3)
     assert np.allclose(conv.ds(conv.s, s), 0, atol=5e-3)
     assert conv.curvature_at(conv.s) == pytest.approx(conv.kappa, abs=1e-6)
+
+
+@pytest.mark.skipif(not os.path.exists(os.path.join(FIX, 'raceline.csv')),
+                    reason='no raceline fixture')
+def test_real_raceline_heading_follows_the_path():
+    """The TUM psi column is a quarter turn off ROS yaw; a wrong conversion is ~pi/2 off everywhere, so this
+    fails on that bug while the self-consistency test above cannot."""
+    conv = FrenetConverter.from_raceline(os.path.join(FIX, 'raceline.csv'))
+    t = np.roll(conv.xy, -1, axis=0) - np.roll(conv.xy, 1, axis=0)
+    tangent = np.arctan2(t[:, 1], t[:, 0])
+    err = np.abs(np.angle(np.exp(1j * (conv.heading_at(conv.s) - tangent))))
+    assert np.median(err) < 0.02
+    assert np.max(err) < 0.15
+
+
+def test_projection_is_exact_on_a_folding_polyline():
+    """Sparse polyline that folds back: the closest point (5, 0) lies on segment 0, but the nearest vertex
+    is (5.2, 20) on a far segment, so a projection that only tests the segments next to that vertex
+    returns s ~ 22.2 (the PR #30 report)."""
+    xy = np.array([(0, 0), (10, 0), (10, -5), (5, 1), (5.2, 20), (0, 20)], float)
+    conv = FrenetConverter(xy)
+    s, d = conv.to_frenet(5.0, 0.2)
+    assert float(s) == pytest.approx(5.0, abs=1e-9)
+    assert float(d) == pytest.approx(0.2, abs=1e-9)
+
+
+@pytest.mark.skipif(not os.path.exists(os.path.join(FIX, 'raceline.csv')),
+                    reason='no raceline fixture')
+def test_projection_matches_brute_force_on_real_raceline():
+    conv = FrenetConverter.from_raceline(os.path.join(FIX, 'raceline.csv'))
+    rng = np.random.default_rng(0)
+    pts = conv.xy[rng.integers(0, conv.n, 25)] + rng.normal(0.0, 0.6, (25, 2))
+    s, d = conv.to_frenet(pts[:, 0], pts[:, 1])
+    for k, p in enumerate(pts):
+        best = np.inf
+        for i in range(conv.n):
+            a, seg = conv.xy[i], conv.seg[i]
+            t = np.clip(np.dot(p - a, seg) / conv.seg_len[i] ** 2, 0.0, 1.0)
+            best = min(best, float(np.linalg.norm(p - (a + t * seg))))
+        assert abs(d[k]) == pytest.approx(best, abs=1e-9)

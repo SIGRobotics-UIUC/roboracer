@@ -154,30 +154,26 @@ class FrenetConverter:
         p = np.column_stack((np.broadcast_to(np.asarray(x, float), shape).ravel(),
                              np.broadcast_to(np.asarray(y, float), shape).ravel()))
 
-        _, nearest = self._tree.query(p)
-        # the true foot of the perpendicular lies on the segment before or after the nearest
-        # sample, so test both and keep whichever is closer
-        cand = np.stack(((nearest - 1) % self.n, nearest % self.n), axis=1)
-
-        best_d2 = np.full(len(p), np.inf)
+        # Exact: the closest point of the polyline can lie on any segment, not only next to the
+        # nearest vertex (a sparse line folds back on itself), so every segment is tested.
+        # Queries are chunked to bound memory at about 2e6 segment-point pairs per chunk.
         best_s = np.zeros(len(p))
         best_d = np.zeros(len(p))
-
-        for k in range(cand.shape[1]):
-            i = cand[:, k]
-            a, seg, seg_len = self.xy[i], self.seg[i], self.seg_len[i]
-            rel = p - a
-            t = np.clip(np.einsum('ij,ij->i', rel, seg) / seg_len ** 2, 0.0, 1.0)
-            foot = a + t[:, None] * seg
-            d2 = np.einsum('ij,ij->i', p - foot, p - foot)
-
-            # signed offset: cross(segment, point - a) > 0 means the point is left of travel
-            cross = seg[:, 0] * rel[:, 1] - seg[:, 1] * rel[:, 0]
-
-            take = d2 < best_d2
-            best_d2[take] = d2[take]
-            best_s[take] = (self.s[i] + t * seg_len)[take]
-            best_d[take] = (np.sign(cross) * np.sqrt(d2))[take]
+        chunk = max(1, 2_000_000 // self.n)
+        for start in range(0, len(p), chunk):
+            q = p[start:start + chunk]
+            rel = q[:, None, :] - self.xy[None, :, :]                      # (m, n, 2) point - segment start
+            t = np.clip(np.einsum('mnj,nj->mn', rel, self.seg) / self.seg_len ** 2, 0.0, 1.0)
+            off = rel - t[..., None] * self.seg[None, :, :]                 # point - foot
+            d2 = np.einsum('mnj,mnj->mn', off, off)
+            k = np.argmin(d2, axis=1)
+            rows = np.arange(len(q))
+            tk = t[rows, k]
+            # signed offset: cross(segment, point - start) > 0 means the point is left of travel
+            seg_k = self.seg[k]
+            cross = seg_k[:, 0] * rel[rows, k, 1] - seg_k[:, 1] * rel[rows, k, 0]
+            best_s[start:start + chunk] = self.s[k] + tk * self.seg_len[k]
+            best_d[start:start + chunk] = np.sign(cross) * np.sqrt(d2[rows, k])
 
         return _shape(best_s % self.length, shape), _shape(best_d, shape)
 
@@ -330,7 +326,7 @@ class FrenetConverter:
     # ------------------------------------------------------------------ helpers
 
     def ds(self, s_from, s_to):
-        """Signed lap distance from s_from to s_to, in (-length/2, length/2].
+        """Signed lap distance from s_from to s_to, in [-length/2, length/2).
 
         Use this instead of subtracting, so a car just past the start line still reads as
         ahead of one just before it.

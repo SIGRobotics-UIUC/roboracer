@@ -43,6 +43,11 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 
 from planning.frenet import FrenetConverter
+from planning.frenet_guards import odom_rejection, pose_rejection
+
+
+def stamp_seconds(stamp):
+    return float(stamp.sec) + 1e-9 * float(stamp.nanosec)
 
 
 def yaw_from_quaternion(q):
@@ -67,6 +72,9 @@ class FrenetStateNode(Node):
         pose_topic = p('pose_topic', '/localized_pose')   # see POSE SOURCE
         odom_topic = p('odom_topic', '/odom')
         out_topic = p('out_topic', '/car_state/odom_frenet')
+        # a pose or odometry message older than this is not converted (nothing is published for it)
+        self.max_pose_age = float(p('max_pose_age', 0.25))
+        self.max_odom_age = float(p('max_odom_age', 0.5))
 
         if not track_name:
             raise RuntimeError('frenet_state_node needs the track_name parameter')
@@ -83,6 +91,7 @@ class FrenetStateNode(Node):
         self.frame = f'frenet/{reference}'
         self.speed = 0.0
         self.have_odom = False
+        self.odom_stamp = 0.0
 
         self.pub = self.create_publisher(Odometry, out_topic, 10)
         self.create_subscription(Odometry, odom_topic, self.odom_cb, 10)
@@ -92,13 +101,27 @@ class FrenetStateNode(Node):
             f'{self.conv!r} on {track_name}: d measured against the {reference}, '
             f'lap {self.conv.length:.2f} m, publishing {out_topic} as {self.frame}')
 
+    def clock_seconds(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def odom_cb(self, msg):
         # nav_msgs/Odometry twist is in the body frame by convention, and
         # wheel_odom fills linear.x with forward speed only.
         self.speed = float(msg.twist.twist.linear.x)
+        self.odom_stamp = stamp_seconds(msg.header.stamp)
         self.have_odom = True
 
     def pose_cb(self, msg):
+        q = msg.pose.orientation
+        reason = pose_rejection(
+            msg.header.frame_id, msg.pose.position.x, msg.pose.position.y,
+            (q.x, q.y, q.z, q.w), stamp_seconds(msg.header.stamp), self.clock_seconds(), self.max_pose_age)
+        if reason is None:
+            reason = odom_rejection(self.have_odom, self.odom_stamp, self.clock_seconds(), self.max_odom_age)
+        if reason is not None:
+            self.get_logger().warn(f'no Frenet state published: {reason}', throttle_duration_sec=2.0)
+            return
+
         x = msg.pose.position.x
         y = msg.pose.position.y
         yaw = yaw_from_quaternion(msg.pose.orientation)
