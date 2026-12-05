@@ -1,8 +1,18 @@
-# Reproducible race benchmarks (v1)
+# Race benchmarks (v1)
 
 This package separates collection from offline numerical analysis. It never
 imports or runs `ws/scripts/`. Existing algorithm launches and native AutoDRIVE
 interfaces remain in use. Generated artifacts live under **`ws/benchmark_runs/`**.
+
+Scope: a managed run starts with `publish_clock`, `use_sim_time` and `publish_restricted_topics` on
+(`collector/manager.py`). Those are simulator settings, so a managed run is not car-equivalent. Its
+Cartographer runs also include `localization_gate`, which reads `/ground_truth/odom` (see the AGENTS.md debt list).
+"Reproducible" covers the scheduling and artifact record only: the MCL seed is random unless the config fixes it,
+and the seed drawn is not yet recorded in the run metadata.
+
+Run artifacts copy untracked files from the repository, except names that look like credentials (`.env*`,
+`*.key`, `*.pem`, `*credential*`, `*secret*`, `*token*`, `settings.local.json`, ...). Those are listed under
+`git.excluded` in the metadata, not copied; check that list before sharing a run folder.
 
 ## Build and commands
 

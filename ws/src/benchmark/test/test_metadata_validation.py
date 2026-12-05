@@ -75,3 +75,25 @@ def test_snapshot_failure_retains_available_git_identity(tmp_path):
     assert source['available'] is False and source['commit']
     assert source['branch'] == 'branch-with-snapshot-error'
     assert source['dirty'] is True
+
+
+def test_git_snapshot_leaves_out_untracked_credentials(tmp_path):
+    repo = tmp_path/'repo'
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(repo), *args]).decode().strip()
+    git('init', '-b', 'main')
+    git('config', 'core.excludesFile', '/dev/null')   # a host's global ignore must not hide the fixtures
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'fixture')
+    (repo/'analysis.py').write_text('print(1)')
+    (repo/'.env').write_text('TOKEN=fixture')
+    (repo/'deploy_credentials.json').write_text('{}')
+    (repo/'keys').mkdir()
+    (repo/'keys'/'api.pem').write_text('fixture')
+    (repo/'.claude').mkdir()
+    (repo/'.claude'/'settings.local.json').write_text('{}')
+    snap = git_snapshot(repo, tmp_path/'snap')
+    assert {n['path'] for n in snap['untracked']} == {'analysis.py'}
+    assert {e['path'] for e in snap['excluded']} == {
+        '.env', 'deploy_credentials.json', 'keys/api.pem', '.claude/settings.local.json'}
+    assert not (tmp_path/'snap'/'untracked'/'.env').exists()

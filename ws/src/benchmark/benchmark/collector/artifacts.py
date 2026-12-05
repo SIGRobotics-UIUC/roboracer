@@ -1,5 +1,6 @@
 """Exclusive artifact creation, reproducibility snapshots and finalization."""
 from datetime import datetime, timezone
+import fnmatch
 import hashlib
 import json
 import os
@@ -57,6 +58,16 @@ def unique_directory(root, explicit=None, *, timestamp_prefix=None):
     raise RuntimeError('Could not allocate unique directory')
 
 
+# Untracked files whose basename looks like a credential are never copied into run artifacts (they are listed
+# under 'excluded' instead). The benchmark mounts the repository into its container and the reports are shared.
+SECRET_LIKE = ('.env', '.env.*', '*.key', '*.pem', '*.p12', '*.pfx', 'id_rsa*', 'id_ed25519*', '.netrc', '.npmrc',
+               '.pypirc', '*credential*', '*secret*', '*token*', 'settings.local.json')
+
+
+def is_secret_like(name):
+    return any(fnmatch.fnmatch(os.path.basename(name).lower(), pattern) for pattern in SECRET_LIKE)
+
+
 def git_snapshot(workspace, output):
     output = Path(output)
     output.mkdir()
@@ -76,9 +87,12 @@ def git_snapshot(workspace, output):
         (output / 'tracked.patch').write_bytes(git('diff', '--binary', 'HEAD'))
         untracked = git('ls-files', '--others', '--exclude-standard', '-z').split(b'\0')
         root = Path(git('rev-parse', '--show-toplevel').decode().strip())
-        names = []
+        names, excluded = [], []
         for raw in filter(None, untracked):
             name = os.fsdecode(raw)
+            if is_secret_like(name):
+                excluded.append({'path': name, 'reason': 'secret-like name'})
+                continue
             source = root / name
             if source.is_symlink():
                 raise ValueError(f'Untracked symlink cannot be snapshotted: {name}')
@@ -88,7 +102,7 @@ def git_snapshot(workspace, output):
             names.append({'path': name, 'sha256': digest(target)})
         return {'commit': commit, 'branch': None if detached else branch,
                 'branch_state': 'detached' if detached else 'attached', 'dirty': bool(status), 'untracked': names,
-                'tracked_patch_sha256': digest(output / 'tracked.patch')}
+                'tracked_patch_sha256': digest(output / 'tracked.patch'), 'excluded': excluded}
     except (subprocess.CalledProcessError, OSError, ValueError) as exc:
         return {**identity, 'available': False, 'reason': str(exc)}
 
