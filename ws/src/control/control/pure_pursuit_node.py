@@ -27,7 +27,7 @@ older than max_pose_age s, or more than max_offset m from the raceline gets a st
 instead; driving resumes on the next good pose. A closest point heading more than 90 deg from the car
 (after a spin, a flipped pose, a teleport) forces the whole-line search; with no point within
 flip_reacquire_distance heading along the car, it stops. With no pose for max_pose_age s (localization
-withheld or lost) a timer sends stops at 20 Hz for stop_burst s, and Ctrl-C sends them for 0.5 s: the
+withheld or lost) a timer sends stops at 20 Hz for stop_burst s, and Ctrl-C sends them for 3 s: the
 adapter's speed ramp only brakes on a steady stream of stops, a lone one after a pause restarts it near
 the measured speed (close to cruise throttle).
 
@@ -42,7 +42,6 @@ provenance is unknown (older or hand-made files). /raceline/provenance (latched 
 """
 import json
 import os
-import time
 
 import numpy as np
 import rclpy
@@ -59,6 +58,7 @@ from perception.tracks import track_dir
 from planning.raceline import read_provenance
 
 from control.lookahead import curvature_cap, lookahead
+from control.shutdown_stops import stop_burst
 
 # raceline.csv columns: s_m; x_m; y_m; psi_rad; kappa_radpm; vx_mps; ax_mps2
 X, Y, VX = 1, 2, 5
@@ -295,9 +295,7 @@ def main():
             rclpy.spin_once(node, timeout_sec=0.1)
     except KeyboardInterrupt:
         pass
-    for _ in range(10):   # always leave the car stopped: 0.5 s of 20 Hz stops, so the adapter brakes
-        node.stop('shutting down')
-        time.sleep(0.05)
+    stop_burst(lambda: node.stop('shutting down'))   # always leave the car stopped: 3 s of 20 Hz stops
     node.destroy_node()
     rclpy.try_shutdown()
 

@@ -385,7 +385,8 @@ def test_shutdown_stops(run):
         rclpy.spin_once(driver.node, timeout_sec=0.05)
     for _ in range(10):
         rclpy.spin_once(driver.node, timeout_sec=0.05)
-    assert len(driver.drives) >= 8 and all(m.drive.speed == 0.0 for m in driver.drives), driver.drives
+    # a 3 s burst at 20 Hz (60 stops): most reach the driver while it waits for the node to exit
+    assert len(driver.drives) >= 40 and all(m.drive.speed == 0.0 for m in driver.drives), driver.drives
     assert 'Stopping: shutting down' in proc.stdout.read()
 
 
