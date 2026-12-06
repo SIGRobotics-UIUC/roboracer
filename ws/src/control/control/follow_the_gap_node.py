@@ -44,6 +44,12 @@ class ReactiveFollowGap(Node):
         self.FOV = self.declare_parameter('fov', np.pi / 2).value
         # The closest-point bubble is bubble_scale x the car's half width; wide (5) to keep the car off the walls
         self.BUBBLE_SCALE = float(self.declare_parameter('bubble_scale', 5.0).value)
+        # Returns closer than this (m) are invalid, like those below range_min: they are the car itself (a cable
+        # or mount on ours reads 0.07 m, above the driver's range_min), and a wall that close has been hit
+        self.MIN_VALID_RANGE = float(self.declare_parameter('min_valid_range', 0.10).value)
+        if not (np.isfinite(self.MIN_VALID_RANGE) and self.MIN_VALID_RANGE >= 0.0):
+            self.get_logger().fatal(f'min_valid_range must be finite and >= 0, got {self.MIN_VALID_RANGE}')
+            raise ValueError(f'min_valid_range {self.MIN_VALID_RANGE}')
 
         self.lidar_processor = LidarProcessor(
             max_range=self.MAX_RANGE,
@@ -51,6 +57,7 @@ class ReactiveFollowGap(Node):
             alpha=self.ALPHA,
             car_width=self.CAR_WIDTH,
             bubble_scale=self.BUBBLE_SCALE,
+            min_valid_range=self.MIN_VALID_RANGE,
         )
 
         # Subscribe to LIDAR
@@ -163,7 +170,9 @@ def main(args=None):
     # so the node could not publish a stop and the car would keep its last command until a timeout
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     reactive_node = ReactiveFollowGap()
-    reactive_node.get_logger().info(f"Following the gap at {reactive_node.SPEED:.1f} m/s")
+    reactive_node.get_logger().info(
+        f"Following the gap at {reactive_node.SPEED:.1f} m/s, "
+        f"ignoring returns closer than {reactive_node.MIN_VALID_RANGE:.2f} m")
     try:
         rclpy.spin(reactive_node)
     except KeyboardInterrupt:

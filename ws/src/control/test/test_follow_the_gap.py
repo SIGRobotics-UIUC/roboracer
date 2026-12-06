@@ -176,6 +176,49 @@ def test_returns_below_range_min_are_ignored(make_node):
     assert abs(msgs[-1].drive.steering_angle) < 0.1
 
 
+def car_scan_with_self_returns():
+    """The car's real scan with the room clear: the driver's range_min is 0.02 m, and its 8 closest returns,
+    0.068-0.074 m at +107.2..+111.2 deg (0.25 deg beams, printed to one decimal), are part of the car itself."""
+    scan, ranges = corridor_scan()
+    scan.range_min = 0.02
+    self_deg = np.linspace(107.25, 111.25, 8)
+    self_idx = np.round((np.radians(self_deg) - scan.angle_min) / scan.angle_increment).astype(int)
+    ranges[self_idx] = np.linspace(0.068, 0.074, 8)
+    scan.ranges = [float(r) for r in ranges]
+    return scan
+
+
+def test_car_self_returns_above_range_min_are_ignored(make_node):
+    # A cable or mount on the car reads 7 cm, above the driver's range_min. Taken as the closest point,
+    # its bubble covered every direction, and the car commanded speed 0.
+    node = make_node()
+    msgs = []
+    node.drive_pub = SimpleNamespace(publish=msgs.append)
+
+    node.lidar_callback(car_scan_with_self_returns())
+
+    assert msgs[-1].drive.speed == node.SPEED
+    assert abs(msgs[-1].drive.steering_angle) < 0.1
+
+
+def test_min_valid_range_is_configurable(make_node):
+    # Set below the 7 cm self-returns, they count as an obstacle again and the car stops.
+    node = make_node(min_valid_range=0.05)
+    msgs = []
+    node.drive_pub = SimpleNamespace(publish=msgs.append)
+
+    node.lidar_callback(car_scan_with_self_returns())
+
+    assert node.MIN_VALID_RANGE == 0.05
+    assert msgs[-1].drive.speed == 0.0
+
+
+@pytest.mark.parametrize('bad', [-0.1, float('nan'), float('inf')])
+def test_min_valid_range_must_be_finite_and_nonnegative(make_node, bad):
+    with pytest.raises(ValueError):
+        make_node(min_valid_range=bad)
+
+
 def test_preprocess_marks_below_range_min_invalid(make_node):
     node = make_node()
     result = node.preprocess_lidar(np.array([0.01, 2.0, np.inf], dtype=np.float32), range_min=0.06)

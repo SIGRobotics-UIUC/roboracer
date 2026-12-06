@@ -13,6 +13,7 @@ class LidarProcessor:
         alpha=0.7,
         car_width=0.27,
         bubble_scale=5.0,
+        min_valid_range=0.10,
     ):
         self.max_range = max_range
         self.disparity_threshold = disparity_threshold
@@ -21,6 +22,7 @@ class LidarProcessor:
         self.alpha = alpha
         self.car_width = car_width
         self.bubble_scale = bubble_scale  # widens the closest-point bubble beyond the car's half width
+        self.min_valid_range = min_valid_range  # returns closer than this are the car itself, like range_min
         self.ranges_window = None
 
     def process(self, scan):
@@ -42,15 +44,15 @@ class LidarProcessor:
     def preprocess_lidar(self, ranges, range_min=0.0):
         """Copy, sanitize, cap, and exponentially smooth a scan's ranges.
 
-        NaN, -inf and returns below range_min (sensor error codes, the car's own body at the
-        edges of the scan) are invalid: 0, and kept out of the smoothing. +inf (no return) is far."""
+        NaN, -inf and returns below range_min or min_valid_range (sensor error codes, the car's own
+        body, cables or mounts) are invalid: 0, and kept out of the smoothing. +inf (no return) is far."""
         proc_ranges = np.array(ranges, dtype=np.float32, copy=True)
-        below_min = proc_ranges < range_min   # NaN compares False here; it is handled below
+        below_min = proc_ranges < max(range_min, self.min_valid_range)   # NaN compares False here; handled below
 
         np.nan_to_num(proc_ranges, copy=False)
         np.clip(proc_ranges, 0, self.max_range, out=proc_ranges)
         proc_ranges[below_min] = 0.
-        invalid = proc_ranges == 0  # NaN / -inf / below range_min: no reading, keep it out of the smoothing
+        invalid = proc_ranges == 0  # NaN / -inf / too close: no reading, keep it out of the smoothing
 
         if self.ranges_window is not None and self.ranges_window.shape == proc_ranges.shape:
             proc_ranges = self.alpha * proc_ranges + (1  - self.alpha) * self.ranges_window

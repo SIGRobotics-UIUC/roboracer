@@ -6,6 +6,8 @@ message packages replaced by tiny stand-ins (ros_stubs/), feeds them scans and r
 
     python3 ws/src/control/tools/lap_sim/sim.py --track ws/tracks/porto_odom_trial --node ftg --speed 1.0
     python3 ... --junk body           # car chassis at the scan edges, below range_min
+    python3 ... --junk self --range_min 0.02   # a cable/mount on the car: 0.07 m at +107..111 deg, above the
+                                               # car driver's range_min (0.02 m); filtered by min_valid_range
     python3 ... --obstacle 120        # 0.3 m box on the centerline at waypoint 120 (--obs_off to shift it)
     python3 ... --param bubble_scale=3.0
 
@@ -21,6 +23,7 @@ ap.add_argument('--node', choices=['ftg', 'disp']); ap.add_argument('--speed', t
 ap.add_argument('--time', type=float, default=120.0); ap.add_argument('--reverse', action='store_true')
 ap.add_argument('--noise', type=float, default=0.0); ap.add_argument('--start', type=int, default=0)
 ap.add_argument('--steer_lag', type=float, default=0.0)  # first-order steering time constant, s
+ap.add_argument('--range_min', type=float, default=0.06)  # the scan's range_min, m; the car's driver reports 0.02
 ap.add_argument('--trace'); ap.add_argument('--param', action='append', default=[]); ap.add_argument('--junk', default=''); ap.add_argument('--obstacle', type=int, default=-1); ap.add_argument('--obs_off', type=float, default=0.0)
 a = ap.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -53,6 +56,8 @@ if a.obstacle >= 0:   # 0.3 m box on the centerline (offset sideways by obs_off)
 
 N, AMIN, AINC, RMAX = 1081, -2.35619, 0.004363323, 10.0
 beam = AMIN + np.arange(N) * AINC
+SELF_DEG, SELF_R = (107.0, 111.25), 0.07   # --junk self: where and how far the car's own cable/mount reads
+i_self = np.round((np.radians(SELF_DEG) - AMIN) / AINC).astype(int)   # first and last beam, inclusive
 steps = np.arange(0.02, RMAX, 0.02)
 def scan(x, y, th, rng):
     ang = th + beam
@@ -63,6 +68,7 @@ def scan(x, y, th, rng):
     if a.noise: r = r + rng.normal(0, a.noise, N)
     if 'body' in a.junk: r[:12] = 0.04; r[-12:] = 0.04            # car's own chassis at the scan edges (< range_min)
     if 'err' in a.junk: r[rng.integers(0, N, 3)] = 0.01            # Hokuyo error-code beams (< range_min)
+    if 'self' in a.junk: r[i_self[0]:i_self[1] + 1] = SELF_R        # the car's own cable/mount (> range_min)
     if 'inf' in a.junk: r[np.isinf(r) | (r > 9.9)] = np.inf
     return r
 
@@ -94,7 +100,7 @@ lateral = []
 while t < a.time:
     lx, ly = x + LIDAR_FWD * np.cos(th), y + LIDAR_FWD * np.sin(th)
     sc = LaserScan(); sc.angle_min, sc.angle_max, sc.angle_increment = AMIN, -AMIN, AINC
-    sc.range_min, sc.range_max = 0.06, RMAX
+    sc.range_min, sc.range_max = a.range_min, RMAX
     r = scan(lx, ly, th, rng); min_wall = min(min_wall, float(np.min(r)))
     sc.ranges = list(r)
     n0 = len(pub.msgs); node.lidar_callback(sc)
@@ -117,7 +123,8 @@ while t < a.time:
 else:
     pass
 lt = np.diff([0] + laps_t)
-print(f'node={a.node} speed={a.speed} rev={a.reverse} noise={a.noise} lag={a.steer_lag} start={i0}: '
+print(f'node={a.node} speed={a.speed} rev={a.reverse} noise={a.noise} lag={a.steer_lag} start={i0} '
+      f'junk={a.junk or "-"} range_min={a.range_min} param={a.param or "-"}: '
       f'laps={len(laps_t)} lap_times={np.round(lt, 1).tolist()} progress={progress / L:.2f} '
       f'mean|lat|={np.mean(lateral):.2f}m max|lat|={np.max(lateral):.2f}m min_lidar={min_wall:.2f}m track={L:.1f}m')
 if a.trace: np.save(a.trace, np.array(trace))

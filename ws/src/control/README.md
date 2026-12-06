@@ -14,7 +14,10 @@ it sits in the stack.
 (the middle of the run of farthest beams, since ranges are capped at `max_range`) of the widest free
 gap within `fov` (default ±90°) of straight ahead in `/scan`, at a constant `speed` (`ros2 run control follow_the_gap_node`, or
 `ros2 launch control follow_the_gap.launch.py`, which loads `config/vehicle.yaml`). Its steering is
-clipped to `max_steering_angle` (default 0.524 rad, the value in `config/vehicle.yaml`).
+clipped to `max_steering_angle` (default 0.524 rad, the value in `config/vehicle.yaml`). Returns below the
+scan's `range_min` or `min_valid_range` (default 0.10 m) are ignored as the car itself: on our car a cable or
+mount reads 0.07 m at +107..111°, above the driver's 0.02 m `range_min`, and its bubble stopped the car.
+`tools/lap_sim/sim.py` runs the node in a 2D closed-loop lap simulator without ROS (see its docstring).
 `tools/lidar_plot.py` plots its scan processing live (WebAgg, not installed).
 
 `disparity_gap_node` is a follow the gap with disparity extension that drives the mapping lap(s) (experimental, see below).

@@ -64,3 +64,17 @@ def test_closest_point_ignores_returns_below_range_min():
     assert result[0] == 0.0      # invalid
     assert result[1505] == 0.0   # bubbled
     assert result[200] == 4.0    # no bubble around beam 0
+
+
+def test_closest_point_ignores_returns_below_min_valid_range():
+    processor = LidarProcessor(car_width=0.05, min_valid_range=0.10)
+    ranges = np.full(2001, 4.0, dtype=np.float32)
+    ranges[0] = 0.07             # above range_min, below min_valid_range: the car itself
+    ranges[1500:1510] = 1.0      # the real closest obstacle
+    scan = SimpleNamespace(ranges=ranges, angle_increment=0.001, range_min=0.02)
+
+    result = processor.process(scan)
+
+    assert result[0] == 0.0      # invalid
+    assert result[1505] == 0.0   # bubbled
+    assert result[200] == 4.0    # no bubble around beam 0
