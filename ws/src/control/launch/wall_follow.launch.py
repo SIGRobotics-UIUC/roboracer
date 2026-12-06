@@ -1,7 +1,7 @@
 """Centring wall follower, for driving the mapping lap(s):
 
     ros2 launch control wall_follow.launch.py [speed:=1.0] [laps:=0] [pose_topic:=/tracked_pose]
-        [track_width:=1.2] [debug:=false]
+        [track_width:=1.2] [debug:=false] [laser_x:=0.2733]
 
 track_width is only the starting guess: the follower measures the width whenever it sees both walls.
 
@@ -29,6 +29,8 @@ def generate_launch_description():
         DeclareLaunchArgument('debug', default_value='false', description='log wall distances and steering'),
         DeclareLaunchArgument('hairpin_enabled', default_value='false',
                               description='allow U-turns round a wall end (unvalidated on the car; off by default)'),
+        DeclareLaunchArgument('laser_x', default_value='0.2733',
+                              description='lidar ahead of base_link (the rear axle) [m]; the sim mount, measure it on the car'),
         Node(
             package='control',
             executable='wall_follow_node',
@@ -42,6 +44,7 @@ def generate_launch_description():
                 'track_width': ParameterValue(LaunchConfiguration('track_width'), value_type=float),
                 'debug': ParameterValue(LaunchConfiguration('debug'), value_type=bool),
                 'hairpin_enabled': ParameterValue(LaunchConfiguration('hairpin_enabled'), value_type=bool),
+                'laser_x': ParameterValue(LaunchConfiguration('laser_x'), value_type=float),
             }],
         ),
     ])
