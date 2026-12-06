@@ -8,10 +8,11 @@ from rclpy.signals import SignalHandlerOptions
 from rcl_interfaces.msg import ParameterDescriptor
 import time
 
+from control.deadman import Deadman
 from control.lidar_processing import LidarProcessor
 from copy import deepcopy
 import numpy as np
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import Joy, LaserScan
 from ackermann_msgs.msg import AckermannDriveStamped, AckermannDrive
 
 class ReactiveFollowGap(Node):
@@ -50,6 +51,14 @@ class ReactiveFollowGap(Node):
         if not (np.isfinite(self.MIN_VALID_RANGE) and self.MIN_VALID_RANGE >= 0.0):
             self.get_logger().fatal(f'min_valid_range must be finite and >= 0, got {self.MIN_VALID_RANGE}')
             raise ValueError(f'min_valid_range {self.MIN_VALID_RANGE}')
+        # Deadman: on the car /drive goes straight to the motors (the ackermann_mux has no lock), so the node drives
+        # only while this /joy button is held (5: RB on a Logitech F710). Only the sim and the lap sim turn it off.
+        self.REQUIRE_DEADMAN = bool(self.declare_parameter('require_deadman', True).value)
+        try:
+            self.deadman = Deadman(self.declare_parameter('deadman_button', 5).value)
+        except ValueError as e:
+            self.get_logger().fatal(str(e))
+            raise
 
         self.lidar_processor = LidarProcessor(
             max_range=self.MAX_RANGE,
@@ -63,8 +72,23 @@ class ReactiveFollowGap(Node):
         # Subscribe to LIDAR
         self.lidar_sub = self.create_subscription(LaserScan, lidarscan_topic, self.lidar_callback, 10)
 
+        self.joy_sub = self.create_subscription(Joy, '/joy', self.joy_callback, 10)
+
         # Publish to drive
         self.drive_pub = self.create_publisher(AckermannDriveStamped, drive_topic, 10)
+
+    def joy_callback(self, msg: Joy):
+        self.deadman.update(msg.buttons)
+
+    def gated_speed(self, speed):
+        """speed while the deadman is held (or not required), else 0. The steering is published either way."""
+        if not self.REQUIRE_DEADMAN:
+            return speed
+        why = self.deadman.why_not_held()
+        if why is None:
+            return speed
+        self.get_logger().info(f"Deadman not held ({why}): speed 0", throttle_duration_sec=2.0)
+        return 0.0
 
     def preprocess_lidar(self, ranges, range_min=0.0, range_max=np.inf):
         return self.lidar_processor.preprocess_lidar(ranges, range_min, range_max)
@@ -157,7 +181,7 @@ class ReactiveFollowGap(Node):
         best_idx = self.find_best_point(max_start, max_end, proc_ranges)
         
         steering_angle = float(np.clip(self.get_angle(data, best_idx), -self.MAX_STEERING_ANGLE, self.MAX_STEERING_ANGLE))
-        self.publish_drive(self.SPEED, steering_angle)
+        self.publish_drive(self.gated_speed(self.SPEED), steering_angle)
 
         self.get_logger().debug(f"Steering angle: {steering_angle * 180 / np.pi:.2f}")
 
@@ -170,8 +194,10 @@ def main(args=None):
     # so the node could not publish a stop and the car would keep its last command until a timeout
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     reactive_node = ReactiveFollowGap()
+    deadman = (f"while /joy button {reactive_node.deadman.button} is held" if reactive_node.REQUIRE_DEADMAN
+               else "without a deadman (require_deadman false)")
     reactive_node.get_logger().info(
-        f"Following the gap at {reactive_node.SPEED:.1f} m/s, "
+        f"Following the gap at {reactive_node.SPEED:.1f} m/s {deadman}, "
         f"ignoring returns closer than {reactive_node.MIN_VALID_RANGE:.2f} m")
     try:
         rclpy.spin(reactive_node)

@@ -21,6 +21,11 @@ Finite returns above `range_max` (the Hokuyo's no-echo code, 65.533) are invalid
 or glossy obstacle that returns no echo would otherwise be the farthest point and the target. `+inf` (REP 117:
 no return, likely nothing in range) still counts as far. Such an obstacle still gets no clearance bubble, so the
 node does not avoid it: in the lap sim a dark box on the centerline is hit (`--junk dark`), a visible one stops it.
+It drives only while the joystick deadman is held: on the car `/drive` goes straight to the motors, so with
+`require_deadman` (default true) it publishes speed 0, keeping its steering, unless `/joy` button
+`deadman_button` (default 5, RB on a Logitech F710) is held on a message under 0.5 s old. The sim turns it off
+(`require_deadman:=false`, which the `ftg` alias passes); never on the car. joy_node must keep publishing while
+the button is held (`autorepeat_rate` above 2 Hz).
 `tools/lap_sim/sim.py` runs the node in a 2D closed-loop lap simulator without ROS (see its docstring).
 `tools/lidar_plot.py` plots its scan processing live (WebAgg, not installed).
 

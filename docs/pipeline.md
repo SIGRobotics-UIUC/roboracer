@@ -21,7 +21,7 @@ scripts/map_track.sh <name> --gap-follow            #   ... or follow the gap (e
 ros2 run autodrive_bridge teleop_keyboard           # shell 3: drive the mapping lap(s)            kb
 scripts/race.sh <name> [speed_scale:=0.5]           # localization + pure pursuit                  race
 scripts/race.sh <name> avoid:=true                  #   ... passing obstacles the map did not have
-ros2 launch control follow_the_gap.launch.py [speed:=1.0]   # no-map fallback, instead of race.sh   ftg
+ros2 launch control follow_the_gap.launch.py require_deadman:=false [speed:=1.0]   # no-map fallback, instead of race.sh   ftg
 ros2 run planning plan_segment <name> --start-s 10 --opponent 6.9 0 4   # offline overtaking segments (below)
 ```
 
@@ -126,6 +126,7 @@ of `docker/tum_mintime.patch` (rebuild the image after pulling it).
 | `/odom`, TF `odom -> base_link` | `nav_msgs/Odometry` | wheel_odom (sim) / vesc_to_odom (car) |
 | `/sensors/imu/raw` (frame `imu`) | `sensor_msgs/Imu`, accel includes gravity; Cartographer uses it | adapter (sim) / vesc (car) |
 | `/drive` | `ackermann_msgs/AckermannDriveStamped` | teleop_keyboard, wall_follow or disparity_gap (mapping), pure_pursuit, follow_the_gap |
+| `/joy` | `sensor_msgs/Joy` | joy_node (car); follow_the_gap drives only while `deadman_button` is held (`require_deadman`, off in the sim) |
 | TF `map -> odom` | | Cartographer (mapping and localization), or `mcl_node` with `localizer:=mcl` |
 | `/tracked_pose` | `geometry_msgs/PoseStamped`, frame `map` | Cartographer (`publish_tracked_pose`) |
 | `/localized_pose` | `geometry_msgs/PoseStamped`, frame `map` | localization_gate (or `mcl_node`): `/tracked_pose` (or the filter pose) relayed once localized; withheld after a sim reset (`sim_reset`) until relocalized (`mcl_node`: also while it searches for the car when lost) (pure pursuit's default `pose_topic`; with none for `max_pose_age` s it stops the car) |

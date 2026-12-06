@@ -46,6 +46,7 @@ colcon build --symlink-install --packages-select <package>
 | `/localized_pose` | `localization_gate` or MCL; valid localized pose consumed by racing |
 | `/local_path`, `/local_path/valid` | Obstacle planner; `nav_msgs/Path` in `map` and `std_msgs/Bool` |
 | `/drive` | One active controller/teleop; `AckermannDriveStamped`, speed m/s and steering radians |
+| `/joy` | Car joy_node; `sensor_msgs/Joy`. `follow_the_gap_node`'s deadman (`deadman_button`, default 5 = F710 RB) |
 | `/raceline/provenance` | Pure pursuit; transient-local String describing raceline origin |
 | `/autodrive/reset_command` | Simulator reset request, Bool |
 | `/autodrive/roboracer_1/sim_reset` | Bridge reset/respawn event, String; localizers consume it |
@@ -78,7 +79,7 @@ scripts/race.sh <name> speed_scale:=0.5 localizer:=mcl avoid:=true
 - Planner exit codes: 0 clean mintime; 2 raceline written using fallback/unclean result; 1 failure. Preserve warnings and the JSON provenance header; never report fallback as clean optimization.
 - `race.sh` resets the sim and starts `control/race.launch.py`; direct launch does not reset it. Default localization is Cartographer; `localizer:=mcl` selects MCL. `avoid:=true` starts the obstacle planner and follows its path at raceline speeds.
 - Known inconsistency: `race.sh` requires `map.pbstream` even with MCL; `mcl.launch.py` itself loads `map.yaml`. Report this when relevant; avoid unrelated fixes.
-- No-map alternative: `ros2 launch control follow_the_gap.launch.py speed:=1.0`, instead of racing.
+- No-map alternative: `ros2 launch control follow_the_gap.launch.py require_deadman:=false speed:=1.0` (sim), instead of racing.
 - Stop launches with terminal Ctrl-C or SIGINT to their process group; SIGTERM to only the launch process can leave nodes alive. Check `ros2 node list` before restarting; disconnect the stock simulator before restarting its bridge.
 
 ## Coding and new nodes
@@ -126,6 +127,7 @@ ROS_DOMAIN_ID=42 python3 -m pytest src/control/test/test_lookahead.py src/planni
 
 ## Safety invariants
 
+- On the car `/drive` reaches the motors directly (the ackermann_mux has no lock). `follow_the_gap_node` requires the `/joy` deadman by default (`require_deadman`, 0.5 s staleness on a monotonic clock); only sim entry points (`ftg` alias, lap sim) turn it off. Keep that default and its tests.
 - Preserve localization gating: racing consumes `/localized_pose`; do not bypass it with `/tracked_pose` to make the car move. Never substitute `/ground_truth/pose` (which is in `world`).
 - Maintain finite pose/quaternion checks, `map` frame checks, pose freshness, raceline distance/heading checks, steering limits, nonnegative speed, and nonfinite-command stops.
 - With avoidance enabled, require a fresh valid map-frame path with one point per raceline point; stop if no collision-free path exists. Preserve scan/pose timestamp interpolation and stale-input invalidation in the obstacle planner.

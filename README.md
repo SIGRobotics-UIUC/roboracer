@@ -181,8 +181,9 @@ ros2 run perception localization_debug --ros-args -p track:=<name>
 
 ### No map
 
-If mapping fails, `ros2 launch control follow_the_gap.launch.py [speed:=1.0]` (alias `ftg`) drives on the
-LiDAR alone. Run it instead of `race.sh`, never alongside it: both publish `/drive`.
+If mapping fails, `ros2 launch control follow_the_gap.launch.py require_deadman:=false [speed:=1.0]` (alias
+`ftg`) drives on the LiDAR alone. Run it instead of `race.sh`, never alongside it: both publish `/drive`. On
+the car, leave the deadman on: it drives only while the joystick's RB is held (control/README.md).
 
 ## Interfaces
 

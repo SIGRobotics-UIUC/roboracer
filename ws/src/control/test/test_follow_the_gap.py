@@ -6,8 +6,9 @@ import pytest
 import rclpy
 import yaml
 from rclpy.parameter import Parameter
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import Joy, LaserScan
 
+from control.deadman import Deadman
 from control.follow_the_gap_node import ReactiveFollowGap
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,7 +97,7 @@ def make_scan(ranges):
 
 
 def test_callback_clips_steering(make_node):
-    node = make_node()
+    node = make_node(require_deadman=False)
     msgs = []
     node.drive_pub = SimpleNamespace(publish=msgs.append)
     ranges = np.full(1081, 2.5)
@@ -162,7 +163,7 @@ def corridor_scan(half_width=1.0, max_range=10.0):
 def test_returns_below_range_min_are_ignored(make_node):
     # The car's own chassis at the edges of the scan reads below range_min (and error codes do, too).
     # Taken as the closest point, it made a bubble that blanked the whole scan, and the car stopped.
-    node = make_node()
+    node = make_node(require_deadman=False)
     msgs = []
     node.drive_pub = SimpleNamespace(publish=msgs.append)
     scan, ranges = corridor_scan()
@@ -191,7 +192,7 @@ def car_scan_with_self_returns():
 def test_car_self_returns_above_range_min_are_ignored(make_node):
     # The car's Wi-Fi antennas read 7 cm, above the driver's range_min. Taken as the closest point,
     # its bubble covered every direction, and the car commanded speed 0.
-    node = make_node()
+    node = make_node(require_deadman=False)
     msgs = []
     node.drive_pub = SimpleNamespace(publish=msgs.append)
 
@@ -238,7 +239,7 @@ def test_dark_obstacle_ahead_is_not_open_space(make_node):
     # A dark or glossy box 1.5 m ahead returns no echo. As open space it read as the farthest point, and the car
     # aimed straight at it; as invalid, the car steers for the open lane beside it. It gets no clearance bubble,
     # though: the car aims just past its edge, and in the lap sim (--junk dark) still clips it.
-    node = make_node()
+    node = make_node(require_deadman=False)
     msgs = []
     node.drive_pub = SimpleNamespace(publish=msgs.append)
     scan, ranges = corridor_scan(half_width=1.0)
@@ -291,3 +292,90 @@ def test_stop_publishes_zero(make_node):
     node.stop()
     assert msgs and all(m.drive.speed == 0.0 and m.drive.steering_angle == 0.0 for m in msgs)
     assert msgs[0].header.frame_id == 'base_link'
+
+
+def turning_scan():
+    """Free space only far left: the node steers to full lock (0.524 rad), so the steering is visible."""
+    ranges = np.full(1081, 2.5)
+    ranges[0] = 2.4
+    ranges[700:] = 5.0
+    return make_scan(ranges)
+
+
+def joy(held, button=5, n_buttons=11):
+    msg = Joy()
+    msg.buttons = [0] * n_buttons
+    if button < n_buttons:
+        msg.buttons[button] = int(held)
+    return msg
+
+
+@pytest.fixture
+def car_node(make_node):
+    """The car's defaults (deadman required, button 5), a clock the test sets, and the commands it publishes."""
+    node = make_node()
+    node.t = 100.0
+    node.deadman.clock = lambda: node.t
+    node.msgs = []
+    node.drive_pub = SimpleNamespace(publish=node.msgs.append)
+    return node
+
+
+def test_deadman_is_required_on_button_5_by_default(car_node):
+    assert car_node.REQUIRE_DEADMAN is True
+    assert car_node.deadman.button == 5
+
+
+def test_no_joy_commands_speed_zero_and_keeps_steering(car_node):
+    car_node.lidar_callback(turning_scan())
+
+    assert car_node.msgs[-1].drive.speed == 0.0
+    assert car_node.msgs[-1].drive.steering_angle == pytest.approx(0.524)   # the stand test still shows it
+
+
+def test_deadman_held_drives_at_speed(car_node):
+    car_node.joy_callback(joy(held=True))
+    car_node.lidar_callback(turning_scan())
+
+    assert car_node.msgs[-1].drive.speed == car_node.SPEED
+    assert car_node.msgs[-1].drive.steering_angle == pytest.approx(0.524)
+
+
+def test_deadman_released_commands_speed_zero(car_node):
+    car_node.joy_callback(joy(held=True))
+    car_node.joy_callback(joy(held=False))
+    car_node.lidar_callback(turning_scan())
+
+    assert car_node.msgs[-1].drive.speed == 0.0
+    assert car_node.msgs[-1].drive.steering_angle == pytest.approx(0.524)
+
+
+def test_stale_joy_commands_speed_zero(car_node):
+    # Held, then /joy stops (joystick out of range, joy_node died): released after 0.5 s.
+    car_node.joy_callback(joy(held=True))
+    car_node.t += 0.4
+    car_node.lidar_callback(turning_scan())
+    assert car_node.msgs[-1].drive.speed == car_node.SPEED
+
+    car_node.t += 0.2
+    car_node.lidar_callback(turning_scan())
+    assert car_node.msgs[-1].drive.speed == 0.0
+
+
+def test_deadman_button_missing_from_joystick_is_released(car_node):
+    car_node.joy_callback(joy(held=True, button=5, n_buttons=4))   # another controller or mode: no button 5
+    car_node.lidar_callback(turning_scan())
+
+    assert car_node.msgs[-1].drive.speed == 0.0
+
+
+def test_deadman_button_must_be_nonnegative(make_node):
+    with pytest.raises(ValueError):
+        make_node(deadman_button=-1)
+
+
+@pytest.mark.parametrize('bad', [2.5, True, '5'])
+def test_deadman_button_must_be_an_integer(bad):
+    # Through ROS, rclpy already rejects a non-integer override of the integer parameter
+    with pytest.raises(ValueError):
+        Deadman(bad)

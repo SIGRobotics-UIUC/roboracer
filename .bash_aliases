@@ -29,8 +29,8 @@ alias map-track="~/ws/scripts/map_track.sh"
 alias race="~/ws/scripts/race.sh"
 
 # No-map fallback: follow the gap on /scan, no map or localization: ftg [speed:=1.0]
-# (stop it before race: both publish /drive)
-alias ftg="ros2 launch control follow_the_gap.launch.py"
+# (stop it before race: both publish /drive). Sim only: it turns off the joystick deadman the car needs.
+alias ftg="ros2 launch control follow_the_gap.launch.py require_deadman:=false"
 
 # Re-plan the raceline of an existing map: plan <name>
 # (exit 0 clean mintime line, 2 fallback line with a WARNING, 1 no raceline)

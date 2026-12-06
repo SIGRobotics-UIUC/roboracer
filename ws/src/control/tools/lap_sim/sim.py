@@ -95,7 +95,8 @@ def crashed(x, y, th):   # car body 0.50 x 0.27 m around rear axle (-0.1 .. 0.4)
 
 if a.node == 'ftg':
     from control.follow_the_gap_node import ReactiveFollowGap as Cls
-    node = Cls(parameter_overrides=[Parameter('speed', a.speed)] + [Parameter(k, float(v)) for k, v in (p.split('=') for p in a.param)])
+    node = Cls(parameter_overrides=[Parameter('speed', a.speed), Parameter('require_deadman', False)]   # no joystick here
+               + [Parameter(k, float(v)) for k, v in (p.split('=') for p in a.param)])
 else:
     from control.disparity_gap_node import DisparityGapFollow as Cls
     node = Cls(parameter_overrides=[Parameter('max_speed', a.speed)])
