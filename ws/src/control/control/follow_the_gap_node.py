@@ -44,8 +44,8 @@ class ReactiveFollowGap(Node):
         self.FOV = self.declare_parameter('fov', np.pi / 2).value
         # The closest-point bubble is bubble_scale x the car's half width; wide (5) to keep the car off the walls
         self.BUBBLE_SCALE = float(self.declare_parameter('bubble_scale', 5.0).value)
-        # Returns closer than this (m) are invalid, like those below range_min: they are the car itself (a cable
-        # or mount on ours reads 0.07 m, above the driver's range_min), and a wall that close has been hit
+        # Returns closer than this (m) are invalid, like those below range_min: they are the car itself (the Wi-Fi
+        # antennas on ours read 0.07 m, above the driver's range_min), and a wall that close has been hit
         self.MIN_VALID_RANGE = float(self.declare_parameter('min_valid_range', 0.10).value)
         if not (np.isfinite(self.MIN_VALID_RANGE) and self.MIN_VALID_RANGE >= 0.0):
             self.get_logger().fatal(f'min_valid_range must be finite and >= 0, got {self.MIN_VALID_RANGE}')
@@ -66,8 +66,8 @@ class ReactiveFollowGap(Node):
         # Publish to drive
         self.drive_pub = self.create_publisher(AckermannDriveStamped, drive_topic, 10)
 
-    def preprocess_lidar(self, ranges, range_min=0.0):
-        return self.lidar_processor.preprocess_lidar(ranges, range_min)
+    def preprocess_lidar(self, ranges, range_min=0.0, range_max=np.inf):
+        return self.lidar_processor.preprocess_lidar(ranges, range_min, range_max)
 
     def remove_obstacles(self, ranges, data: LaserScan, closest_idx: int, bubble_scale=None):
         self.lidar_processor.remove_obstacles(ranges, data, closest_idx, bubble_scale)
@@ -135,7 +135,7 @@ class ReactiveFollowGap(Node):
     def lidar_callback(self, data: LaserScan):
         """ Process each LiDAR scan as per the Follow Gap algorithm & publish an AckermannDriveStamped Message
         """
-        ranges = self.preprocess_lidar(data.ranges, data.range_min)
+        ranges = self.preprocess_lidar(data.ranges, data.range_min, data.range_max)
         if len(ranges) == 0:
             self.get_logger().warning("No ranges found from lidar scan")
             return

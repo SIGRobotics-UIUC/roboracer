@@ -189,7 +189,7 @@ def car_scan_with_self_returns():
 
 
 def test_car_self_returns_above_range_min_are_ignored(make_node):
-    # A cable or mount on the car reads 7 cm, above the driver's range_min. Taken as the closest point,
+    # The car's Wi-Fi antennas read 7 cm, above the driver's range_min. Taken as the closest point,
     # its bubble covered every direction, and the car commanded speed 0.
     node = make_node()
     msgs = []
@@ -217,6 +217,40 @@ def test_min_valid_range_is_configurable(make_node):
 def test_min_valid_range_must_be_finite_and_nonnegative(make_node, bad):
     with pytest.raises(ValueError):
         make_node(min_valid_range=bad)
+
+
+NO_ECHO = 65.533   # the Hokuyo's no-echo code, as the car's driver publishes it: above its range_max of 30 m
+
+
+def test_preprocess_no_echo_above_range_max_is_invalid(make_node):
+    # Finite returns above range_max are sensor codes, not ranges (LaserScan: discard them): invalid, like NaN.
+    # range_max itself is a real return, and +inf is REP 117's "no return, likely nothing in range": far.
+    ranges = np.array([NO_ECHO, 30.0, 12.0, np.inf, 2.0], dtype=np.float32)
+
+    result = make_node().preprocess_lidar(ranges, range_min=0.02, range_max=30.0)
+    unset_max = make_node().preprocess_lidar(ranges, range_min=0.02, range_max=0.0)   # a driver left it 0
+
+    np.testing.assert_allclose(result, [0.0, 5.0, 5.0, 5.0, 2.0])
+    np.testing.assert_allclose(unset_max, [5.0, 5.0, 5.0, 5.0, 2.0])
+
+
+def test_dark_obstacle_ahead_is_not_open_space(make_node):
+    # A dark or glossy box 1.5 m ahead returns no echo. As open space it read as the farthest point, and the car
+    # aimed straight at it; as invalid, the car steers for the open lane beside it. It gets no clearance bubble,
+    # though: the car aims just past its edge, and in the lap sim (--junk dark) still clips it.
+    node = make_node()
+    msgs = []
+    node.drive_pub = SimpleNamespace(publish=msgs.append)
+    scan, ranges = corridor_scan(half_width=1.0)
+    scan.range_max = 30.0
+    angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+    ranges[np.abs(angles) <= np.arctan2(0.5, 1.5)] = NO_ECHO   # its 1 m wide face, across the lane centre
+    scan.ranges = [float(r) for r in ranges]
+
+    node.lidar_callback(scan)
+
+    assert msgs[-1].drive.speed == node.SPEED
+    assert abs(msgs[-1].drive.steering_angle) > 0.2
 
 
 def test_preprocess_marks_below_range_min_invalid(make_node):

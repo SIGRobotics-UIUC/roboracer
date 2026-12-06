@@ -30,7 +30,8 @@ class LidarProcessor:
 
         The input scan is unchanged. Smoothing history precedes obstacle removal.
         """
-        ranges = self.preprocess_lidar(scan.ranges, getattr(scan, 'range_min', 0.0))
+        ranges = self.preprocess_lidar(
+            scan.ranges, getattr(scan, 'range_min', 0.0), getattr(scan, 'range_max', np.inf))
         return self.remove_closest(ranges, scan)
 
     def remove_closest(self, ranges, scan, bubble_scale=None):
@@ -41,18 +42,26 @@ class LidarProcessor:
             self.remove_obstacles(ranges, scan, closest_idx, bubble_scale)
         return ranges
 
-    def preprocess_lidar(self, ranges, range_min=0.0):
+    def preprocess_lidar(self, ranges, range_min=0.0, range_max=np.inf):
         """Copy, sanitize, cap, and exponentially smooth a scan's ranges.
 
-        NaN, -inf and returns below range_min or min_valid_range (sensor error codes, the car's own
-        body, cables or mounts) are invalid: 0, and kept out of the smoothing. +inf (no return) is far."""
+        Invalid beams read 0: never free space nor the closest point, and kept out of the smoothing. They
+        are NaN, -inf, returns below range_min or min_valid_range (sensor error codes, the car's own body
+        or antennas) and finite returns above range_max (sensor codes, such as the Hokuyo's no echo,
+        65.533). +inf is REP 117's "no return, likely nothing in range": far."""
         proc_ranges = np.array(ranges, dtype=np.float32, copy=True)
-        below_min = proc_ranges < max(range_min, self.min_valid_range)   # NaN compares False here; handled below
+        too_close = proc_ranges < max(range_min, self.min_valid_range)   # NaN compares False here; handled below
+        # Not a range (LaserScan: discard it). As open space, a dark or glossy obstacle that returns no echo
+        # would be the farthest point, the one the car aims at. range_max <= 0 means the driver left it unset.
+        if range_max > 0:
+            no_echo = np.isfinite(proc_ranges) & (proc_ranges > range_max)
+        else:
+            no_echo = np.zeros_like(too_close)
 
         np.nan_to_num(proc_ranges, copy=False)
         np.clip(proc_ranges, 0, self.max_range, out=proc_ranges)
-        proc_ranges[below_min] = 0.
-        invalid = proc_ranges == 0  # NaN / -inf / too close: no reading, keep it out of the smoothing
+        proc_ranges[too_close | no_echo] = 0.
+        invalid = proc_ranges == 0  # NaN / -inf / too close / no echo: no reading, keep it out of the smoothing
 
         if self.ranges_window is not None and self.ranges_window.shape == proc_ranges.shape:
             proc_ranges = self.alpha * proc_ranges + (1  - self.alpha) * self.ranges_window

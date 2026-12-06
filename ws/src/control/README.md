@@ -15,8 +15,12 @@ it sits in the stack.
 gap within `fov` (default ±90°) of straight ahead in `/scan`, at a constant `speed` (`ros2 run control follow_the_gap_node`, or
 `ros2 launch control follow_the_gap.launch.py`, which loads `config/vehicle.yaml`). Its steering is
 clipped to `max_steering_angle` (default 0.524 rad, the value in `config/vehicle.yaml`). Returns below the
-scan's `range_min` or `min_valid_range` (default 0.10 m) are ignored as the car itself: on our car a cable or
-mount reads 0.07 m at +107..111°, above the driver's 0.02 m `range_min`, and its bubble stopped the car.
+scan's `range_min` or `min_valid_range` (default 0.10 m) are ignored as the car itself: on our car the Wi-Fi
+antennas read 0.07 m at +107..111°, above the driver's 0.02 m `range_min`, and their bubble stopped the car.
+Finite returns above `range_max` (the Hokuyo's no-echo code, 65.533) are invalid too, never open space: a dark
+or glossy obstacle that returns no echo would otherwise be the farthest point and the target. `+inf` (REP 117:
+no return, likely nothing in range) still counts as far. Such an obstacle still gets no clearance bubble, so the
+node does not avoid it: in the lap sim a dark box on the centerline is hit (`--junk dark`), a visible one stops it.
 `tools/lap_sim/sim.py` runs the node in a 2D closed-loop lap simulator without ROS (see its docstring).
 `tools/lidar_plot.py` plots its scan processing live (WebAgg, not installed).
 

@@ -6,9 +6,11 @@ message packages replaced by tiny stand-ins (ros_stubs/), feeds them scans and r
 
     python3 ws/src/control/tools/lap_sim/sim.py --track ws/tracks/porto_odom_trial --node ftg --speed 1.0
     python3 ... --junk body           # car chassis at the scan edges, below range_min
-    python3 ... --junk self --range_min 0.02   # a cable/mount on the car: 0.07 m at +107..111 deg, above the
+    python3 ... --junk self --range_min 0.02   # the car's Wi-Fi antennas: 0.07 m at +107..111 deg, above the
                                                # car driver's range_min (0.02 m); filtered by min_valid_range
     python3 ... --obstacle 120        # 0.3 m box on the centerline at waypoint 120 (--obs_off to shift it)
+    python3 ... --obstacle 120 --junk dark     # a dark or glossy box: it returns no echo
+    python3 ... --echo_max 4          # no echo from walls beyond 4 m; any no-echo beam reads 65.533, as on the car
     python3 ... --param bubble_scale=3.0
 
 Limits: no tyre slip or motor dynamics (speeds above ~2 m/s are optimistic), no LiDAR latency, and the track
@@ -24,8 +26,10 @@ ap.add_argument('--time', type=float, default=120.0); ap.add_argument('--reverse
 ap.add_argument('--noise', type=float, default=0.0); ap.add_argument('--start', type=int, default=0)
 ap.add_argument('--steer_lag', type=float, default=0.0)  # first-order steering time constant, s
 ap.add_argument('--range_min', type=float, default=0.06)  # the scan's range_min, m; the car's driver reports 0.02
+ap.add_argument('--echo_max', type=float, default=np.inf)  # m; beams beyond it, or with no hit, read NO_ECHO (else inf)
 ap.add_argument('--trace'); ap.add_argument('--param', action='append', default=[]); ap.add_argument('--junk', default=''); ap.add_argument('--obstacle', type=int, default=-1); ap.add_argument('--obs_off', type=float, default=0.0)
 a = ap.parse_args()
+assert 'dark' not in a.junk or a.obstacle >= 0, '--junk dark needs --obstacle'
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, 'ros_stubs'), os.path.join(HERE, '..', '..')]   # stubs, then the control package
 from rclpy.parameter import Parameter
@@ -36,8 +40,10 @@ img = np.array(Image.open(f"{a.track}/{meta['image']}"))
 res, ox, oy = meta['resolution'], meta['origin'][0], meta['origin'][1]
 free = img > 250              # trinary map: 254 free, 205 unknown, 0 occupied -> unknown counts as wall
 H, W = free.shape
+def cell(x, y):   # map row, column
+    return H - 1 - np.floor((y - oy) / res).astype(int), np.floor((x - ox) / res).astype(int)
 def occ(x, y):
-    c = np.floor((x - ox) / res).astype(int); r = H - 1 - np.floor((y - oy) / res).astype(int)
+    r, c = cell(x, y)
     inside = (c >= 0) & (c < W) & (r >= 0) & (r < H)
     out = np.ones_like(x, dtype=bool)
     out[inside] = ~free[r[inside], c[inside]]
@@ -53,10 +59,12 @@ if a.obstacle >= 0:   # 0.3 m box on the centerline (offset sideways by obs_off)
     bx, by = cl[k] + a.obs_off * nrm
     c0, r0 = int((bx - ox) / res), H - 1 - int((by - oy) / res)
     free[r0-3:r0+3, c0-3:c0+3] = False
+    obs_rows, obs_cols = (r0 - 3, r0 + 3), (c0 - 3, c0 + 3)
 
 N, AMIN, AINC, RMAX = 1081, -2.35619, 0.004363323, 10.0
 beam = AMIN + np.arange(N) * AINC
-SELF_DEG, SELF_R = (107.0, 111.25), 0.07   # --junk self: where and how far the car's own cable/mount reads
+SELF_DEG, SELF_R = (107.0, 111.25), 0.07   # --junk self: where and how far the car's Wi-Fi antennas read
+NO_ECHO = 65.533                            # the Hokuyo's no-echo code, as the car's driver publishes it
 i_self = np.round((np.radians(SELF_DEG) - AMIN) / AINC).astype(int)   # first and last beam, inclusive
 steps = np.arange(0.02, RMAX, 0.02)
 def scan(x, y, th, rng):
@@ -66,9 +74,14 @@ def scan(x, y, th, rng):
     first = np.where(hit.any(1), hit.argmax(1), -1)
     r = np.where(first >= 0, steps[np.maximum(first, 0)], np.inf)
     if a.noise: r = r + rng.normal(0, a.noise, N)
+    if 'dark' in a.junk:   # beams that end on the obstacle get no echo: a dark or glossy box
+        hr, hc = cell(px[np.arange(N), np.maximum(first, 0)], py[np.arange(N), np.maximum(first, 0)])
+        on_box = (hr >= obs_rows[0]) & (hr < obs_rows[1]) & (hc >= obs_cols[0]) & (hc < obs_cols[1])
+        r[(first >= 0) & on_box] = NO_ECHO
+    r[r > a.echo_max] = NO_ECHO                                      # nothing echoes from beyond echo_max
     if 'body' in a.junk: r[:12] = 0.04; r[-12:] = 0.04            # car's own chassis at the scan edges (< range_min)
     if 'err' in a.junk: r[rng.integers(0, N, 3)] = 0.01            # Hokuyo error-code beams (< range_min)
-    if 'self' in a.junk: r[i_self[0]:i_self[1] + 1] = SELF_R        # the car's own cable/mount (> range_min)
+    if 'self' in a.junk: r[i_self[0]:i_self[1] + 1] = SELF_R        # the car's Wi-Fi antennas (> range_min)
     if 'inf' in a.junk: r[np.isinf(r) | (r > 9.9)] = np.inf
     return r
 
@@ -124,7 +137,8 @@ else:
     pass
 lt = np.diff([0] + laps_t)
 print(f'node={a.node} speed={a.speed} rev={a.reverse} noise={a.noise} lag={a.steer_lag} start={i0} '
-      f'junk={a.junk or "-"} range_min={a.range_min} param={a.param or "-"}: '
+      f'junk={a.junk or "-"} range_min={a.range_min} echo_max={a.echo_max} obstacle={a.obstacle} '
+      f'param={a.param or "-"}: '
       f'laps={len(laps_t)} lap_times={np.round(lt, 1).tolist()} progress={progress / L:.2f} '
       f'mean|lat|={np.mean(lateral):.2f}m max|lat|={np.max(lateral):.2f}m min_lidar={min_wall:.2f}m track={L:.1f}m')
 if a.trace: np.save(a.trace, np.array(trace))
