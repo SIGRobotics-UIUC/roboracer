@@ -93,7 +93,7 @@ reset_sim_car
 # job control: the launch gets its own process group and keeps SIGINT (a script's background
 # jobs ignore it otherwise), so stopping it stops every node it started
 set -m
-ros2 launch perception mapping.launch.py track:="$name" use_sim_time:="$sim_time" >"$log" 2>&1 &
+ros2 launch perception mapping.launch.py track:="$name" use_sim_time:="$sim_time" imu:="${USE_IMU:-true}" >"$log" 2>&1 &
 mapping=$!
 set +m
 follower=
