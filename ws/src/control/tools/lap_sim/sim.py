@@ -2,7 +2,9 @@
 
 An occupancy map (map.yaml + map.pgm), a raycast 270 deg LiDAR (1081 beams, like the UST-10LX) and a kinematic
 bicycle model with the car's wheelbase and steering lock. It imports the real node classes with rclpy and the
-message packages replaced by tiny stand-ins (ros_stubs/), feeds them scans and reports laps, crashes and stops.
+message packages replaced by tiny stand-ins (ros_stubs/), feeds them scans and reports laps, crashes and stops,
+and the command's flicker: stop/go (switches between zero and nonzero speed) and max|dsteer| (the largest
+steering change from one command to the next).
 
     python3 ws/src/control/tools/lap_sim/sim.py --track ws/tracks/porto_odom_trial --node ftg --speed 1.0
     python3 ... --junk body           # car chassis at the scan edges, below range_min
@@ -96,7 +98,7 @@ def crashed(x, y, th):   # car body 0.50 x 0.27 m around rear axle (-0.1 .. 0.4)
 if a.node == 'ftg':
     from control.follow_the_gap_node import ReactiveFollowGap as Cls
     node = Cls(parameter_overrides=[Parameter('speed', a.speed), Parameter('require_deadman', False)]   # no joystick here
-               + [Parameter(k, float(v)) for k, v in (p.split('=') for p in a.param)])
+               + [Parameter(k, yaml.safe_load(v)) for k, v in (p.split('=', 1) for p in a.param)])   # typed as ROS
 else:
     from control.disparity_gap_node import DisparityGapFollow as Cls
     node = Cls(parameter_overrides=[Parameter('max_speed', a.speed)])
@@ -110,7 +112,7 @@ rng = np.random.default_rng(0)
 def proj(x, y):
     d = np.hypot(cl[:, 0] - x, cl[:, 1] - y); k = d.argmin(); return s_cum[k], d[k]
 s_prev, _ = proj(x, y); progress = 0.0; laps_t = []; steer = 0.0; min_wall = np.inf; trace = []
-lateral = []
+lateral = []; cmds = []   # the commands as published: speed, steering
 while t < a.time:
     lx, ly = x + LIDAR_FWD * np.cos(th), y + LIDAR_FWD * np.sin(th)
     sc = LaserScan(); sc.angle_min, sc.angle_max, sc.angle_increment = AMIN, -AMIN, AINC
@@ -128,7 +130,7 @@ while t < a.time:
     if ds > L / 2: ds -= L
     progress += ds; s_prev = s; lateral.append(dlat)
     if progress >= L * (len(laps_t) + 1): laps_t.append(t)
-    trace.append((t, x, y, th, v, steer))
+    trace.append((t, x, y, th, v, steer)); cmds.append((v, target))
     if crashed(x, y, th):
         print(f'CRASH t={t:.1f}s progress={progress:.1f}m ({progress / L:.2f} laps) at ({x:.2f},{y:.2f}) v={v:.2f}')
         break
@@ -137,9 +139,13 @@ while t < a.time:
 else:
     pass
 lt = np.diff([0] + laps_t)
+cv, cs = np.array(cmds).T
+flips = int(np.sum((cv[1:] > 0) != (cv[:-1] > 0)))   # stop <-> go switches of the speed command: the flicker
+dsteer = float(np.max(np.abs(np.diff(cs)))) if len(cs) > 1 else 0.0   # largest steering change in one scan
 print(f'node={a.node} speed={a.speed} rev={a.reverse} noise={a.noise} lag={a.steer_lag} start={i0} '
       f'junk={a.junk or "-"} range_min={a.range_min} echo_max={a.echo_max} obstacle={a.obstacle} '
       f'param={a.param or "-"}: '
       f'laps={len(laps_t)} lap_times={np.round(lt, 1).tolist()} progress={progress / L:.2f} '
-      f'mean|lat|={np.mean(lateral):.2f}m max|lat|={np.max(lateral):.2f}m min_lidar={min_wall:.2f}m track={L:.1f}m')
+      f'mean|lat|={np.mean(lateral):.2f}m max|lat|={np.max(lateral):.2f}m min_lidar={min_wall:.2f}m track={L:.1f}m '
+      f'stop/go={flips} max|dsteer|={dsteer:.2f}rad')
 if a.trace: np.save(a.trace, np.array(trace))

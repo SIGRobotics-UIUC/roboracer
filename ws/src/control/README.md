@@ -26,6 +26,17 @@ It drives only while the joystick deadman is held: on the car `/drive` goes stra
 `deadman_button` (default 5, RB on a Logitech F710) is held on a message under 0.5 s old. The sim turns it off
 (`require_deadman:=false`, which the `ftg` alias passes); never on the car. joy_node must keep publishing while
 the button is held (`autorepeat_rate` above 2 Hz).
+One noisy scan must not stop the car or swing its steering (on the car it flickered between full lock and
+stop on alternate scans): when the bubble blocks every direction ahead the node holds its steering and slows,
+and stops only after `blocked_scans_to_stop` consecutive blocked scans (default 4, 100 ms at 40 Hz); once stopped it
+waits for as many consecutive clear scans before moving again. A scan with no valid return ahead at all, and a
+released deadman, still stop at once. The speed rises at most `speed_step` per scan (default 0.05 m/s; decreases are
+immediate), and the steering changes at most `max_steering_step` per scan (default 0.3 rad: one scan cannot
+reach the 0.524 rad lock); `steering_alpha` adds a low-pass (default 1, off: it cost wall clearance in the lap sim).
+`bubble_scale` (default 5) sets the closest-point bubble to that many car half-widths: at 5, an obstacle dead
+ahead within about 0.45 m blocks every direction (4: 0.36 m, 3: 0.27 m). In the lap sim at 0.5 and 1 m/s, 2 and 3
+crash (into walls, or swerving into the box at waypoint 120), and 4 laps but at 0.5 m/s inches into that box at
+full lock; only 5 both laps and stops for the box, so keep 5 unless the car proves otherwise.
 `tools/lap_sim/sim.py` runs the node in a 2D closed-loop lap simulator without ROS (see its docstring).
 `tools/lidar_plot.py` plots its scan processing live (WebAgg, not installed).
 

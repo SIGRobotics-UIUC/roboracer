@@ -96,8 +96,12 @@ def make_scan(ranges):
     return scan
 
 
+# The command filter off: each scan's command is the gap algorithm's raw decision
+NO_FILTERS = dict(speed_step=float('inf'), steering_alpha=1.0, max_steering_step=float('inf'))
+
+
 def test_callback_clips_steering(make_node):
-    node = make_node(require_deadman=False)
+    node = make_node(require_deadman=False, **NO_FILTERS)
     msgs = []
     node.drive_pub = SimpleNamespace(publish=msgs.append)
     ranges = np.full(1081, 2.5)
@@ -163,7 +167,7 @@ def corridor_scan(half_width=1.0, max_range=10.0):
 def test_returns_below_range_min_are_ignored(make_node):
     # The car's own chassis at the edges of the scan reads below range_min (and error codes do, too).
     # Taken as the closest point, it made a bubble that blanked the whole scan, and the car stopped.
-    node = make_node(require_deadman=False)
+    node = make_node(require_deadman=False, **NO_FILTERS)
     msgs = []
     node.drive_pub = SimpleNamespace(publish=msgs.append)
     scan, ranges = corridor_scan()
@@ -192,7 +196,7 @@ def car_scan_with_self_returns():
 def test_car_self_returns_above_range_min_are_ignored(make_node):
     # The car's Wi-Fi antennas read 7 cm, above the driver's range_min. Taken as the closest point,
     # its bubble covered every direction, and the car commanded speed 0.
-    node = make_node(require_deadman=False)
+    node = make_node(require_deadman=False, **NO_FILTERS)
     msgs = []
     node.drive_pub = SimpleNamespace(publish=msgs.append)
 
@@ -239,7 +243,7 @@ def test_dark_obstacle_ahead_is_not_open_space(make_node):
     # A dark or glossy box 1.5 m ahead returns no echo. As open space it read as the farthest point, and the car
     # aimed straight at it; as invalid, the car steers for the open lane beside it. It gets no clearance bubble,
     # though: the car aims just past its edge, and in the lap sim (--junk dark) still clips it.
-    node = make_node(require_deadman=False)
+    node = make_node(require_deadman=False, **NO_FILTERS)
     msgs = []
     node.drive_pub = SimpleNamespace(publish=msgs.append)
     scan, ranges = corridor_scan(half_width=1.0)
@@ -260,29 +264,128 @@ def test_preprocess_marks_below_range_min_invalid(make_node):
     np.testing.assert_allclose(result, [0.0, 2.0, 5.0])
 
 
-def test_close_obstacle_in_path_stops_instead_of_swerving(make_node):
-    # 0.4 m ahead the car cannot turn away in time: it stops rather than swerving into it.
-    node = make_node()
-    msgs = []
-    node.drive_pub = SimpleNamespace(publish=msgs.append)
-    scan, ranges = corridor_scan(half_width=1.5)
-    ranges[510:600] = 0.4
+@pytest.fixture
+def driver(make_node):
+    """Gap following with the default command filter, no deadman and no range smoothing (alpha 1), so each
+    scan is blocked or clear on its own."""
+    node = make_node(require_deadman=False, alpha=1.0)
+    node.msgs = []
+    node.drive_pub = SimpleNamespace(publish=node.msgs.append)
+    return node
+
+
+def clear_scan():
+    scan, ranges = corridor_scan()
     scan.ranges = [float(r) for r in ranges]
-
-    node.lidar_callback(scan)
-
-    assert msgs[-1].drive.speed == 0.0
+    return scan
 
 
-def test_blocked_ahead_stops(make_node):
-    node = make_node()
-    msgs = []
-    node.drive_pub = SimpleNamespace(publish=msgs.append)
-    scan = make_scan(np.full(1081, 0.2))   # a wall all around, closer than the car can turn
+def blocked_scan():
+    return make_scan(np.full(1081, 0.2))   # a wall all around, closer than the car can turn
 
-    node.lidar_callback(scan)
 
-    assert msgs[-1].drive.speed == 0.0
+def cruise(node, scan=None, scans=40):
+    """Drive on a clear scan until at full speed."""
+    for _ in range(scans):
+        node.lidar_callback(scan or clear_scan())
+    assert node.msgs[-1].drive.speed == node.SPEED
+
+
+def speeds(node, n):
+    return [m.drive.speed for m in node.msgs[-n:]]
+
+
+def test_close_obstacle_in_path_stops_instead_of_swerving(driver):
+    # 0.4 m ahead the car cannot turn away in time: it stops rather than swerving into it.
+    clear, ranges = corridor_scan(half_width=1.5)
+    clear.ranges = [float(r) for r in ranges]
+    cruise(driver, scan=clear)
+    obstacle, ranges = corridor_scan(half_width=1.5)
+    ranges[510:600] = 0.4
+    obstacle.ranges = [float(r) for r in ranges]
+
+    for _ in range(driver.BLOCKED_SCANS_TO_STOP):
+        driver.lidar_callback(obstacle)
+
+    assert driver.msgs[-1].drive.speed == 0.0
+
+
+def test_persistently_blocked_path_stops_within_n_scans(driver):
+    # Turning at full lock when the path closes: slow down, holding the steering, and stop on the n-th scan.
+    cruise(driver, scan=turning_scan())
+    steering = driver.msgs[-1].drive.steering_angle
+    n = driver.BLOCKED_SCANS_TO_STOP
+
+    for _ in range(n):
+        driver.lidar_callback(blocked_scan())
+
+    v = speeds(driver, n)
+    assert v[-1] == 0.0
+    assert all(a > b for a, b in zip(v, v[1:])) and v[0] < driver.SPEED   # slowing down, not a jump to 0
+    assert all(m.drive.steering_angle == steering for m in driver.msgs[-n:])
+    driver.lidar_callback(blocked_scan())
+    assert driver.msgs[-1].drive.speed == 0.0                             # and it stays stopped
+
+
+def test_alternating_blocked_and_clear_scans_give_steady_speed(driver):
+    # Noise flips the forward view between blocked and clear on alternate scans: no spin-stop-spin.
+    cruise(driver)
+
+    for i in range(40):
+        driver.lidar_callback(blocked_scan() if i % 2 == 0 else clear_scan())
+
+    v = np.array(speeds(driver, 40))
+    assert v.min() >= 0.5 * driver.SPEED            # it slows (the path is marginal) but never stops
+    assert np.ptp(v[10:]) <= 0.1 * driver.SPEED     # and settles: ripple within 10 % of the speed
+
+
+def test_stopped_for_a_blocked_path_it_restarts_only_after_n_clear_scans(driver):
+    # Stopped in front of an obstacle, scans that clear on and off must not restart it (a slow spin-stop-spin
+    # into the obstacle): it resumes only after blocked_scans_to_stop consecutive clear scans.
+    cruise(driver)
+    n = driver.BLOCKED_SCANS_TO_STOP
+    for _ in range(n):
+        driver.lidar_callback(blocked_scan())
+    assert driver.msgs[-1].drive.speed == 0.0
+
+    for i in range(20):
+        driver.lidar_callback(clear_scan() if i % 2 == 0 else blocked_scan())
+    assert speeds(driver, 20) == [0.0] * 20
+
+    for _ in range(n - 1):
+        driver.lidar_callback(clear_scan())
+    assert speeds(driver, n - 1) == [0.0] * (n - 1)
+    driver.lidar_callback(clear_scan())
+    assert 0.0 < driver.msgs[-1].drive.speed <= driver.command_filter.speed_step   # then ramps up gently
+
+
+def test_one_noisy_scan_cannot_swing_the_steering_to_full_lock(driver):
+    cruise(driver)                                  # straight down the corridor
+    before = driver.msgs[-1].drive.steering_angle
+
+    driver.lidar_callback(turning_scan())           # one scan whose best gap is past full left lock
+
+    after = driver.msgs[-1].drive.steering_angle
+    assert abs(after - before) <= driver.MAX_STEERING_STEP + 1e-9
+    assert abs(after) < driver.MAX_STEERING_ANGLE - 0.1   # well short of full lock
+
+
+def test_blind_scan_stops_at_once(driver):
+    # No valid return ahead at all (a sensor fault): no debounce, stop on this scan.
+    cruise(driver)
+
+    driver.lidar_callback(make_scan(np.full(1081, np.nan)))
+
+    assert driver.msgs[-1].drive.speed == 0.0
+
+
+@pytest.mark.parametrize('bad', [
+    dict(blocked_scans_to_stop=0), dict(speed_step=0.0), dict(speed_step=float('nan')),
+    dict(steering_alpha=0.0), dict(steering_alpha=1.5), dict(max_steering_step=-0.1),
+])
+def test_command_filter_parameters_are_validated(make_node, bad):
+    with pytest.raises(ValueError):
+        make_node(**bad)
 
 
 def test_stop_publishes_zero(make_node):
@@ -313,7 +416,7 @@ def joy(held, button=5, n_buttons=11):
 @pytest.fixture
 def car_node(make_node):
     """The car's defaults (deadman required, button 5), a clock the test sets, and the commands it publishes."""
-    node = make_node()
+    node = make_node(**NO_FILTERS)
     node.t = 100.0
     node.deadman.clock = lambda: node.t
     node.msgs = []
@@ -360,6 +463,24 @@ def test_stale_joy_commands_speed_zero(car_node):
     car_node.t += 0.2
     car_node.lidar_callback(turning_scan())
     assert car_node.msgs[-1].drive.speed == 0.0
+
+
+@pytest.mark.parametrize('scan', [clear_scan, blocked_scan])
+def test_releasing_the_deadman_stops_at_once_through_the_command_filter(make_node, scan):
+    # The stop debounce and the speed ramp must not delay the deadman: released while cruising, the very next
+    # command is speed 0, whether the path is clear or blocked.
+    node = make_node(alpha=1.0)
+    node.t = 100.0
+    node.deadman.clock = lambda: node.t
+    node.msgs = []
+    node.drive_pub = SimpleNamespace(publish=node.msgs.append)
+    node.joy_callback(joy(held=True))
+    cruise(node)
+
+    node.joy_callback(joy(held=False))
+    node.lidar_callback(scan())
+
+    assert node.msgs[-1].drive.speed == 0.0
 
 
 def test_deadman_button_missing_from_joystick_is_released(car_node):

@@ -128,6 +128,7 @@ ROS_DOMAIN_ID=42 python3 -m pytest src/control/test/test_lookahead.py src/planni
 ## Safety invariants
 
 - On the car `/drive` reaches the motors directly (the ackermann_mux has no lock). `follow_the_gap_node` requires the `/joy` deadman by default (`require_deadman`, 0.5 s staleness on a monotonic clock); only sim entry points (`ftg` alias, lap sim) turn it off. Keep that default and its tests.
+- `follow_the_gap_node` debounces only the bubble-blocked stop: it holds steering and ramps speed to 0 over `blocked_scans_to_stop` consecutive blocked scans (default 4), then waits for as many clear scans to restart. A released/stale deadman and a scan with no valid return ahead still stop on that scan; keep those paths undebounced and their tests.
 - Preserve localization gating: racing consumes `/localized_pose`; do not bypass it with `/tracked_pose` to make the car move. Never substitute `/ground_truth/pose` (which is in `world`).
 - Maintain finite pose/quaternion checks, `map` frame checks, pose freshness, raceline distance/heading checks, steering limits, nonnegative speed, and nonfinite-command stops.
 - With avoidance enabled, require a fresh valid map-frame path with one point per raceline point; stop if no collision-free path exists. Preserve scan/pose timestamp interpolation and stale-input invalidation in the obstacle planner.

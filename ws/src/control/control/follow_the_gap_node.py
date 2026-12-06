@@ -8,6 +8,7 @@ from rclpy.signals import SignalHandlerOptions
 from rcl_interfaces.msg import ParameterDescriptor
 import time
 
+from control.command_filter import CommandFilter
 from control.deadman import Deadman
 from control.lidar_processing import LidarProcessor
 from copy import deepcopy
@@ -59,6 +60,20 @@ class ReactiveFollowGap(Node):
         except ValueError as e:
             self.get_logger().fatal(str(e))
             raise
+        # One noisy scan must not stop the car or swing its steering: the stop is debounced over
+        # blocked_scans_to_stop scans (slowing meanwhile), and speed and steering are rate-limited per scan
+        try:
+            self.command_filter = CommandFilter(
+                blocked_scans_to_stop=self.declare_parameter('blocked_scans_to_stop', 4).value,
+                speed_step=float(self.declare_parameter('speed_step', 0.05).value),
+                steering_alpha=float(self.declare_parameter('steering_alpha', 1.0).value),
+                max_steering_step=float(self.declare_parameter('max_steering_step', 0.3).value),
+            )
+        except ValueError as e:
+            self.get_logger().fatal(str(e))
+            raise
+        self.BLOCKED_SCANS_TO_STOP = self.command_filter.blocked_scans_to_stop
+        self.MAX_STEERING_STEP = self.command_filter.max_steering_step
 
         self.lidar_processor = LidarProcessor(
             max_range=self.MAX_RANGE,
@@ -165,13 +180,22 @@ class ReactiveFollowGap(Node):
             return
         angles = data.angle_min + np.arange(len(ranges)) * data.angle_increment
         outside_fov = np.abs(angles) > self.FOV
+        max_speed = self.gated_speed(self.SPEED)
+
+        if not np.any(ranges[~outside_fov]):   # no valid return ahead at all: blind, stop on this scan
+            self.get_logger().warning("No valid LiDAR return ahead, stopping", throttle_duration_sec=1.0)
+            self.publish_drive(*self.command_filter.update(None, 0.0))
+            return
 
         proc_ranges = self.lidar_processor.remove_closest(ranges.copy(), data)
         proc_ranges[outside_fov] = 0.
 
-        if not np.any(proc_ranges):   # no valid return ahead, or the bubble blocks every direction ahead
-            self.get_logger().warning("No free gap ahead, stopping", throttle_duration_sec=1.0)
-            self.publish_drive(0.0, 0.0)
+        if not np.any(proc_ranges):   # the bubble blocks every direction ahead: slow down, stop if it lasts
+            speed, steering = self.command_filter.update(None, max_speed)
+            self.get_logger().warning(
+                f"No free gap ahead for {self.command_filter.blocked} scan(s): "
+                + ("stopping" if speed == 0.0 else f"slowing to {speed:.2f} m/s"), throttle_duration_sec=1.0)
+            self.publish_drive(speed, steering)
             return
 
         # Find max length gap 
@@ -180,10 +204,11 @@ class ReactiveFollowGap(Node):
         # Find the best point in the gap 
         best_idx = self.find_best_point(max_start, max_end, proc_ranges)
         
-        steering_angle = float(np.clip(self.get_angle(data, best_idx), -self.MAX_STEERING_ANGLE, self.MAX_STEERING_ANGLE))
-        self.publish_drive(self.gated_speed(self.SPEED), steering_angle)
+        target = float(np.clip(self.get_angle(data, best_idx), -self.MAX_STEERING_ANGLE, self.MAX_STEERING_ANGLE))
+        speed, steering = self.command_filter.update(target, max_speed)
+        self.publish_drive(speed, steering)
 
-        self.get_logger().debug(f"Steering angle: {steering_angle * 180 / np.pi:.2f}")
+        self.get_logger().debug(f"Steering angle: {np.degrees(steering):.2f} (target {np.degrees(target):.2f})")
 
     @staticmethod
     def get_angle(data: LaserScan, idx):
