@@ -42,7 +42,6 @@ provenance is unknown (older or hand-made files). /raceline/provenance (latched 
 """
 import json
 import os
-import time
 
 import numpy as np
 import rclpy
@@ -59,7 +58,7 @@ from perception.tracks import track_dir
 from planning.raceline import read_provenance
 
 from control.lookahead import curvature_cap, lookahead
-from control.shutdown_stops import STOP_PERIOD, shutdown_stop_count
+from control.shutdown_stops import stop_burst
 
 # raceline.csv columns: s_m; x_m; y_m; psi_rad; kappa_radpm; vx_mps; ax_mps2
 X, Y, VX = 1, 2, 5
@@ -296,9 +295,7 @@ def main():
             rclpy.spin_once(node, timeout_sec=0.1)
     except KeyboardInterrupt:
         pass
-    for _ in range(shutdown_stop_count()):   # always leave the car stopped: 3 s of 20 Hz stops, so it brakes to a stand
-        node.stop('shutting down')
-        time.sleep(STOP_PERIOD)
+    stop_burst(lambda: node.stop('shutting down'))   # always leave the car stopped: 3 s of 20 Hz stops
     node.destroy_node()
     rclpy.try_shutdown()
 

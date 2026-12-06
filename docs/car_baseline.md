@@ -57,6 +57,9 @@ Start at `speed_scale:=0.5`. Stop with Ctrl-C: the controller sends zero-speed c
 
 ## Car pre-flight (record the values; none are known)
 
+0. **First launch with the wheels off the ground.** Check the steering sign, the speed direction, and that Ctrl-C stops
+   the wheels, before the car touches the floor.
+
 1. **Lidar offset.** `base_link` is the rear axle. Measure rear axle to lidar (x, y, z) and make TF `base_link -> laser`
    match it (f1tenth_system's bringup publishes it; MCL and the obstacle planner read the TF). `wall_follow` does not
    use TF: pass the same x as `laser_x:=<m>` (default 0.2733, the sim mount).
