@@ -50,3 +50,17 @@ def test_persistent_nan_beam_stays_zero_through_smoothing():
         result = processor.preprocess_lidar(ranges)
         assert result[5] == 0.
         assert processor.ranges_window[5] == 0.
+
+
+def test_closest_point_ignores_returns_below_range_min():
+    processor = LidarProcessor(car_width=0.05)
+    ranges = np.full(2001, 4.0, dtype=np.float32)
+    ranges[0] = 0.02             # below range_min: not an obstacle
+    ranges[1500:1510] = 1.0      # the real closest obstacle
+    scan = SimpleNamespace(ranges=ranges, angle_increment=0.001, range_min=0.06)
+
+    result = processor.process(scan)
+
+    assert result[0] == 0.0      # invalid
+    assert result[1505] == 0.0   # bubbled
+    assert result[200] == 4.0    # no bubble around beam 0

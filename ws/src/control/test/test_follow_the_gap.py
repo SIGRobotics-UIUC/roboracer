@@ -148,3 +148,69 @@ def test_max_steering_angle_default_matches_vehicle_yaml(make_node):
     with open(VEHICLE) as f:
         lock = yaml.safe_load(f)['/**']['ros__parameters']['max_steering_angle']
     assert make_node().MAX_STEERING_ANGLE == pytest.approx(lock)
+
+
+def corridor_scan(half_width=1.0, max_range=10.0):
+    """A straight corridor along x, the car in its middle: walls at y = +-half_width."""
+    scan = make_scan(np.zeros(1081))
+    angles = scan.angle_min + np.arange(1081) * scan.angle_increment
+    with np.errstate(divide='ignore'):
+        ranges = np.minimum(half_width / np.abs(np.sin(angles)), max_range)
+    return scan, ranges
+
+
+def test_returns_below_range_min_are_ignored(make_node):
+    # The car's own chassis at the edges of the scan reads below range_min (and error codes do, too).
+    # Taken as the closest point, it made a bubble that blanked the whole scan, and the car stopped.
+    node = make_node()
+    msgs = []
+    node.drive_pub = SimpleNamespace(publish=msgs.append)
+    scan, ranges = corridor_scan()
+    ranges[:12] = 0.04
+    ranges[-12:] = 0.04
+    scan.ranges = [float(r) for r in ranges]
+
+    node.lidar_callback(scan)
+
+    assert msgs[-1].drive.speed == node.SPEED
+    assert abs(msgs[-1].drive.steering_angle) < 0.1
+
+
+def test_preprocess_marks_below_range_min_invalid(make_node):
+    node = make_node()
+    result = node.preprocess_lidar(np.array([0.01, 2.0, np.inf], dtype=np.float32), range_min=0.06)
+    np.testing.assert_allclose(result, [0.0, 2.0, 5.0])
+
+
+def test_close_obstacle_in_path_stops_instead_of_swerving(make_node):
+    # 0.4 m ahead the car cannot turn away in time: it stops rather than swerving into it.
+    node = make_node()
+    msgs = []
+    node.drive_pub = SimpleNamespace(publish=msgs.append)
+    scan, ranges = corridor_scan(half_width=1.5)
+    ranges[510:600] = 0.4
+    scan.ranges = [float(r) for r in ranges]
+
+    node.lidar_callback(scan)
+
+    assert msgs[-1].drive.speed == 0.0
+
+
+def test_blocked_ahead_stops(make_node):
+    node = make_node()
+    msgs = []
+    node.drive_pub = SimpleNamespace(publish=msgs.append)
+    scan = make_scan(np.full(1081, 0.2))   # a wall all around, closer than the car can turn
+
+    node.lidar_callback(scan)
+
+    assert msgs[-1].drive.speed == 0.0
+
+
+def test_stop_publishes_zero(make_node):
+    node = make_node()
+    msgs = []
+    node.drive_pub = SimpleNamespace(publish=msgs.append)
+    node.stop()
+    assert msgs and all(m.drive.speed == 0.0 and m.drive.steering_angle == 0.0 for m in msgs)
+    assert msgs[0].header.frame_id == 'base_link'

@@ -4,7 +4,9 @@
 
 import rclpy
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from rcl_interfaces.msg import ParameterDescriptor
+import time
 
 from control.lidar_processing import LidarProcessor
 from copy import deepcopy
@@ -40,12 +42,15 @@ class ReactiveFollowGap(Node):
         self.MAX_STEERING_ANGLE = self.declare_parameter('max_steering_angle', 0.524).value
         # Gaps are searched only within +-fov (rad) of straight ahead, not beside or behind the car
         self.FOV = self.declare_parameter('fov', np.pi / 2).value
+        # The closest-point bubble is bubble_scale x the car's half width; wide (5) to keep the car off the walls
+        self.BUBBLE_SCALE = float(self.declare_parameter('bubble_scale', 5.0).value)
 
         self.lidar_processor = LidarProcessor(
             max_range=self.MAX_RANGE,
             disparity_threshold=self.DISPARITY_THRESHOLD,
             alpha=self.ALPHA,
             car_width=self.CAR_WIDTH,
+            bubble_scale=self.BUBBLE_SCALE,
         )
 
         # Subscribe to LIDAR
@@ -54,11 +59,25 @@ class ReactiveFollowGap(Node):
         # Publish to drive
         self.drive_pub = self.create_publisher(AckermannDriveStamped, drive_topic, 10)
 
-    def preprocess_lidar(self, ranges):
-        return self.lidar_processor.preprocess_lidar(ranges)
+    def preprocess_lidar(self, ranges, range_min=0.0):
+        return self.lidar_processor.preprocess_lidar(ranges, range_min)
 
-    def remove_obstacles(self, ranges, data: LaserScan, closest_idx: int):
-        self.lidar_processor.remove_obstacles(ranges, data, closest_idx)
+    def remove_obstacles(self, ranges, data: LaserScan, closest_idx: int, bubble_scale=None):
+        self.lidar_processor.remove_obstacles(ranges, data, closest_idx, bubble_scale)
+
+    def publish_drive(self, speed, steering_angle):
+        drive_msg = AckermannDriveStamped()
+        drive_msg.header.stamp = self.get_clock().now().to_msg()
+        drive_msg.header.frame_id = 'base_link'
+        drive_msg.drive.speed = float(speed)
+        drive_msg.drive.steering_angle = float(steering_angle)
+        self.drive_pub.publish(drive_msg)
+
+    def stop(self):
+        """Send zero speed and steering a few times, so the car is left stopped when the node exits."""
+        for _ in range(3):
+            self.publish_drive(0.0, 0.0)
+            time.sleep(0.05)
 
     def find_max_gap(self, free_space_ranges) -> tuple[int, int]:
         """ Return the start index & end index of the max gap in free_space_ranges
@@ -109,19 +128,19 @@ class ReactiveFollowGap(Node):
     def lidar_callback(self, data: LaserScan):
         """ Process each LiDAR scan as per the Follow Gap algorithm & publish an AckermannDriveStamped Message
         """
-        proc_ranges = self.lidar_processor.process(data)
-        angles = data.angle_min + np.arange(len(proc_ranges)) * data.angle_increment
-        proc_ranges[np.abs(angles) > self.FOV] = 0.
-
-        if len(proc_ranges) == 0:
-            self.get_logger().warning(f"No ranges found from lidar scan")
+        ranges = self.preprocess_lidar(data.ranges, data.range_min)
+        if len(ranges) == 0:
+            self.get_logger().warning("No ranges found from lidar scan")
             return
-        
-        if not np.any(proc_ranges):
-            drive_msg = AckermannDriveStamped()
-            drive_msg.drive.speed = 0.0
-            drive_msg.drive.steering_angle = 0.0
-            self.drive_pub.publish(drive_msg)
+        angles = data.angle_min + np.arange(len(ranges)) * data.angle_increment
+        outside_fov = np.abs(angles) > self.FOV
+
+        proc_ranges = self.lidar_processor.remove_closest(ranges.copy(), data)
+        proc_ranges[outside_fov] = 0.
+
+        if not np.any(proc_ranges):   # no valid return ahead, or the bubble blocks every direction ahead
+            self.get_logger().warning("No free gap ahead, stopping", throttle_duration_sec=1.0)
+            self.publish_drive(0.0, 0.0)
             return
 
         # Find max length gap 
@@ -131,12 +150,7 @@ class ReactiveFollowGap(Node):
         best_idx = self.find_best_point(max_start, max_end, proc_ranges)
         
         steering_angle = float(np.clip(self.get_angle(data, best_idx), -self.MAX_STEERING_ANGLE, self.MAX_STEERING_ANGLE))
-
-        # Publish Drive message
-        drive_msg = AckermannDriveStamped()
-        drive_msg.drive.speed = self.SPEED
-        drive_msg.drive.steering_angle = steering_angle
-        self.drive_pub.publish(drive_msg)
+        self.publish_drive(self.SPEED, steering_angle)
 
         self.get_logger().debug(f"Steering angle: {steering_angle * 180 / np.pi:.2f}")
 
@@ -145,13 +159,18 @@ class ReactiveFollowGap(Node):
         return data.angle_min + idx * data.angle_increment
 
 def main(args=None):
-    rclpy.init(args=args)
-    print("ReactiveFollowGap Initialized")
+    # Handle Ctrl+C ourselves, as disparity_gap_node does: rclpy's default handler shuts ROS down first,
+    # so the node could not publish a stop and the car would keep its last command until a timeout
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     reactive_node = ReactiveFollowGap()
-    rclpy.spin(reactive_node)
-
+    reactive_node.get_logger().info(f"Following the gap at {reactive_node.SPEED:.1f} m/s")
+    try:
+        rclpy.spin(reactive_node)
+    except KeyboardInterrupt:
+        pass
+    reactive_node.stop()       # always leave the car stopped
     reactive_node.destroy_node()
-    rclpy.shutdown()
+    rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

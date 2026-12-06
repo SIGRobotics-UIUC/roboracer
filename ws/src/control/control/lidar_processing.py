@@ -11,7 +11,8 @@ class LidarProcessor:
         smooth_threshold=0.05, 
         avoid_threshold=0.5,
         alpha=0.7,
-        car_width=0.27
+        car_width=0.27,
+        bubble_scale=5.0,
     ):
         self.max_range = max_range
         self.disparity_threshold = disparity_threshold
@@ -19,6 +20,7 @@ class LidarProcessor:
         self.avoid_threshold = avoid_threshold
         self.alpha = alpha
         self.car_width = car_width
+        self.bubble_scale = bubble_scale  # widens the closest-point bubble beyond the car's half width
         self.ranges_window = None
 
     def process(self, scan):
@@ -26,20 +28,29 @@ class LidarProcessor:
 
         The input scan is unchanged. Smoothing history precedes obstacle removal.
         """
-        ranges = self.preprocess_lidar(scan.ranges)
-        valid_idx = np.flatnonzero(ranges)
+        ranges = self.preprocess_lidar(scan.ranges, getattr(scan, 'range_min', 0.0))
+        return self.remove_closest(ranges, scan)
+
+    def remove_closest(self, ranges, scan, bubble_scale=None):
+        """Zero the bubble around the closest valid beam in place; return ranges."""
+        valid_idx = np.flatnonzero(ranges > 0)
         if valid_idx.size:
             closest_idx = valid_idx[np.argmin(ranges[valid_idx])]
-            self.remove_obstacles(ranges, scan, closest_idx)
+            self.remove_obstacles(ranges, scan, closest_idx, bubble_scale)
         return ranges
 
-    def preprocess_lidar(self, ranges):
-        """Copy, sanitize, cap, and exponentially smooth a scan's ranges."""
+    def preprocess_lidar(self, ranges, range_min=0.0):
+        """Copy, sanitize, cap, and exponentially smooth a scan's ranges.
+
+        NaN, -inf and returns below range_min (sensor error codes, the car's own body at the
+        edges of the scan) are invalid: 0, and kept out of the smoothing. +inf (no return) is far."""
         proc_ranges = np.array(ranges, dtype=np.float32, copy=True)
+        below_min = proc_ranges < range_min   # NaN compares False here; it is handled below
 
         np.nan_to_num(proc_ranges, copy=False)
         np.clip(proc_ranges, 0, self.max_range, out=proc_ranges)
-        invalid = proc_ranges == 0  # NaN / -inf: no reading, keep it out of the smoothing
+        proc_ranges[below_min] = 0.
+        invalid = proc_ranges == 0  # NaN / -inf / below range_min: no reading, keep it out of the smoothing
 
         if self.ranges_window is not None and self.ranges_window.shape == proc_ranges.shape:
             proc_ranges = self.alpha * proc_ranges + (1  - self.alpha) * self.ranges_window
@@ -49,7 +60,7 @@ class LidarProcessor:
 
         return proc_ranges
 
-    def remove_obstacles(self, ranges, data, closest_idx: int):
+    def remove_obstacles(self, ranges, data, closest_idx: int, bubble_scale=None):
         # Find disparity around closest point
         i = closest_idx - 1
         lower_disp_idx = closest_idx
@@ -81,10 +92,11 @@ class LidarProcessor:
         # print(lower_disp_idx, upper_disp_idx)
         # print(ranges[lower_disp_idx], ranges[upper_disp_idx])
 
-        # Eliminate all points within disparities + car width (set them to zero)
-        # lol randomly scaled rn to avoid crashes 
-        lower_halfwidth_angle = 5 * np.arctan2(self.car_width / 2, ranges[lower_disp_idx])
-        upper_halfwidth_angle = 5 * np.arctan2(self.car_width / 2, ranges[upper_disp_idx])
+        # Eliminate all points within disparities + car width (set them to zero).
+        # bubble_scale (default 5) widens the half-width bubble: tuned in the sim to keep the car off the walls.
+        scale = self.bubble_scale if bubble_scale is None else bubble_scale
+        lower_halfwidth_angle = scale * np.arctan2(self.car_width / 2, ranges[lower_disp_idx])
+        upper_halfwidth_angle = scale * np.arctan2(self.car_width / 2, ranges[upper_disp_idx])
         lower_halfwidth_idx = np.ceil(lower_halfwidth_angle / data.angle_increment)
         upper_halfwidth_idx = np.ceil(upper_halfwidth_angle / data.angle_increment)
         start = int(max(0, lower_disp_idx - lower_halfwidth_idx))
