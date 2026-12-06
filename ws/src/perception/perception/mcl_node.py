@@ -95,6 +95,9 @@ class MclNode(Node):
     def __init__(self):
         super().__init__('mcl')
         p = self.declare_parameter
+        self.hardware_mode = p('hardware_mode', False).value
+        self.hardware_initialized = False
+        self.hardware_scan_stamp = None
         track = p('track', '').value
         self.beams = p('beams', 60).value
         self.update_min_d = p('update_min_d', 0.05).value           # m of odometry between scan updates
@@ -298,6 +301,15 @@ class MclNode(Node):
 
     # ---------------- odometry: TF and pose at the odom rate ----------------
     def odom_cb(self, msg):
+        if self.hardware_mode:
+            p, q = msg.pose.pose.position, msg.pose.pose.orientation
+            age = self.get_clock().now().nanoseconds * 1e-9 - msg.header.stamp.sec - msg.header.stamp.nanosec * 1e-9
+            if (msg.header.frame_id != 'odom' or msg.child_frame_id != 'base_link' or
+                    not 0 <= age < 0.3 or not all(math.isfinite(v) for v in
+                    (p.x, p.y, p.z, q.x, q.y, q.z, q.w, msg.twist.twist.linear.x,
+                     msg.twist.twist.linear.y, msg.twist.twist.angular.z)) or
+                    abs(sum(v*v for v in (q.x, q.y, q.z, q.w)) - 1) > 0.01):
+                return
         pose = pose2d(msg.pose.pose)
         v = msg.twist.twist.linear
         speed = math.hypot(v.x, v.y)
@@ -312,7 +324,11 @@ class MclNode(Node):
         if prev is not None:
             self.check_frame_jump(prev, pose, stamp, speed)
         self.broadcast(msg.header.stamp)
-        if self.localized:
+        hardware_ready = (not self.hardware_mode or (
+            self.hardware_initialized and self.hardware_scan_stamp is not None and
+            0 <= self.get_clock().now().nanoseconds * 1e-9 - self.hardware_scan_stamp < 0.3 and
+            0 <= self.get_clock().now().nanoseconds * 1e-9 - stamp < 0.3))
+        if self.localized and hardware_ready:
             x, y, yaw = compose(self.map_T_odom, pose)
             out = PoseStamped()
             out.header.stamp, out.header.frame_id = msg.header.stamp, self.frame
@@ -371,6 +387,10 @@ class MclNode(Node):
         return self.sensor_pose[frame]
 
     def scan_cb(self, msg):
+        if self.hardware_mode:
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            if msg.header.frame_id != 'laser' or not 0 <= self.get_clock().now().nanoseconds * 1e-9 - stamp < 0.3:
+                return
         if self.odom is None or self.pending is not None:
             return
         sensor = self.get_sensor_pose(msg.header.frame_id)
@@ -380,6 +400,8 @@ class MclNode(Node):
                                       max(msg.range_min, 0.05), msg.range_max)
         if len(ranges) < MIN_BEAMS:
             return
+        if self.hardware_mode:
+            self.hardware_scan_stamp = stamp
         self.scan_odom = self.odom_at(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
         self.log_latency(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
         self.poll_search()
@@ -859,6 +881,20 @@ class MclNode(Node):
         self.pending = time.monotonic()
 
     def initialpose_cb(self, msg):
+        if self.hardware_mode:
+            self.hardware_initialized = False
+            self.localized = False
+            p = msg.pose.pose
+            q = p.orientation
+            values = (p.position.x, p.position.y, p.position.z, q.x, q.y, q.z, q.w)
+            age = self.get_clock().now().nanoseconds * 1e-9 - msg.header.stamp.sec - msg.header.stamp.nanosec * 1e-9
+            if (msg.header.frame_id != self.frame or not 0 <= age <= 0.5 or
+                    not all(math.isfinite(v) for v in msg.pose.covariance) or
+                    not all(math.isfinite(v) for v in values) or
+                    abs(sum(v*v for v in (q.x, q.y, q.z, q.w)) - 1) > 0.01 or
+                    abs(q.x) > 0.05 or abs(q.y) > 0.05 or abs(p.position.z) > 0.2):
+                self.get_logger().warning('invalid hardware initialpose; gate closed')
+                return
         if msg.header.frame_id not in ('', self.frame):
             self.get_logger().warning(f"/initialpose in frame '{msg.header.frame_id}', needs '{self.frame}'")
             return
@@ -866,6 +902,7 @@ class MclNode(Node):
             self.get_logger().warning('/initialpose before /odom: ignored')
             return
         self.init_filter(pose2d(msg.pose.pose), '/initialpose')
+        self.hardware_initialized = True
 
     def tick(self):
         """After a reset: search for the car once it has settled."""

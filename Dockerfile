@@ -7,6 +7,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-pip \
     git vim \
     ros-humble-ackermann-msgs \
+    # Build the imported reference VESC source; hardware devices are never started by the image.
+    ros-humble-serial-driver \
+    ros-humble-asio-cmake-module \
+    ros-humble-ament-cmake-auto \
+    ros-humble-ament-cmake-gtest \
+    ros-humble-ament-lint-auto \
+    ros-humble-ament-lint-common \
     ros-humble-rosbag2-py \
     ros-humble-rosbag2-storage-default-plugins \
     ros-humble-rosbag2-storage-mcap \
