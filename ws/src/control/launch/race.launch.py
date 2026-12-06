@@ -3,7 +3,7 @@
     ros2 launch control race.launch.py track:=<name> [speed_scale:=0.5] [max_speed:=0.0] [pose_topic:=/localized_pose]
         [controller:=pure_pursuit|map] [avoid:=false] [localizer:=cartographer|mcl]
         [adaptive_lookahead:=true] [adaptive_lookahead_cut:=0.1]
-        [adaptive_lookahead_min_time:=0.25] [log_laps:=true]
+        [adaptive_lookahead_min_time:=0.25] [log_laps:=true] [slip_monitor:=false]
 
 Needs tracks/<name>/map.pbstream (map.yaml for localizer:=mcl) and raceline.csv (ws/scripts/map_track.sh
 <name>), and the car at the pose mapping started from (ws/scripts/race.sh resets the sim car there).
@@ -12,6 +12,8 @@ particle cloud has converged), so the car waits for that. localizer:=mcl is the 
 (perception mcl.launch.py); the default is Cartographer pure localization.
 avoid:=true also starts planning's obstacle_spliner_node on the track's raceline and map, and pure
 pursuit follows its /local_path around obstacles the map did not have (stopping when there is none).
+pass_line:=false (with avoid:=true) goes round obstacles on the eased shift instead of the solved pass line.
+segments:=true (with avoid:=true) runs planning's segment_planner_node in its place: minimum-time segments.
 adaptive_lookahead:=true (the default) caps pure pursuit's lookahead by the curvature of the raceline ahead (see
 pure_pursuit_node), for tight corners at full speed.
 log_laps:=true (the default) starts control's lap_logger_node: one CSV row per lap in tracks/<name>/runs/
@@ -34,7 +36,12 @@ def obstacle_spliner(context):
     if LaunchConfiguration('avoid').perform(context).lower() not in ('true', '1'):
         return []
     d = track_dir(LaunchConfiguration('track').perform(context))
-    return [Node(package='planning', executable='obstacle_spliner_node', output='screen', parameters=[{
+    segments = LaunchConfiguration('segments').perform(context).lower() in ('true', '1')
+    executable = 'segment_planner_node' if segments else 'obstacle_spliner_node'
+    extra = {'speed_scale': float(LaunchConfiguration('speed_scale').perform(context))} if segments else {}
+    extra['pass_line'] = LaunchConfiguration('pass_line').perform(context).lower() in ('true', '1')
+    return [Node(package='planning', executable=executable, output='screen', parameters=[{
+        **extra,
         'raceline_path': os.path.join(d, 'raceline.csv'),
         'map_yaml': os.path.join(d, 'map.yaml'),
         'pose_topic': LaunchConfiguration('pose_topic'),
@@ -82,6 +89,12 @@ def generate_launch_description():
         DeclareLaunchArgument('controller', default_value='pure_pursuit'),
         DeclareLaunchArgument('avoid', default_value='false',
                               description='avoid obstacles the map did not have (obstacle_spliner_node)'),
+        DeclareLaunchArgument('segments', default_value='false',
+                              description='with avoid: minimum-time overtaking segments (segment_planner_node) instead of the spliner'),
+        DeclareLaunchArgument('pass_line', default_value='true',
+                              description='with avoid: pass line (solved around the obstacle, back onto the raceline); false: the eased shift'),
+        DeclareLaunchArgument('adaptive_particles', default_value='false', description='MCL KLD sampling (experimental; off = fixed MCL)'),
+        DeclareLaunchArgument('particles', default_value='1000', description='MCL initial/fixed population'),
         DeclareLaunchArgument('localizer', default_value='cartographer',
                               description='cartographer: pure localization on map.pbstream; mcl: particle filter on map.yaml'),
         DeclareLaunchArgument('adaptive_lookahead', default_value='true',
@@ -92,9 +105,18 @@ def generate_launch_description():
                               description='with adaptive_lookahead: but lookahead >= min_time x speed [s]'),
         DeclareLaunchArgument('log_laps', default_value='true',
                               description='time every lap and write tracks/<track>/runs/<time>.csv (lap_logger_node)'),
+        DeclareLaunchArgument('slip_monitor', default_value='false',
+                              description='start the diagnostic command-versus-localization slip monitor'),
+        DeclareLaunchArgument('slip_linear_threshold', default_value='0.75',
+                              description='slip monitor forward-speed residual threshold [m/s]'),
+        DeclareLaunchArgument('slip_angular_threshold', default_value='0.75',
+                              description='slip monitor yaw-rate residual threshold [rad/s]'),
         include('perception', 'localization.launch.py', ['track'], UnlessCondition(use_mcl)),
-        include('perception', 'mcl.launch.py', ['track'], IfCondition(use_mcl)),
+        include('perception', 'mcl.launch.py', ['track', 'adaptive_particles', 'particles'], IfCondition(use_mcl)),
         OpaqueFunction(function=lambda context: controller_launch(context, include)),
         OpaqueFunction(function=obstacle_spliner),
         OpaqueFunction(function=lap_logger),
+        include('control', 'slip_monitor.launch.py',
+                ['pose_topic', 'slip_linear_threshold', 'slip_angular_threshold'],
+                IfCondition(LaunchConfiguration('slip_monitor'))),
     ])
