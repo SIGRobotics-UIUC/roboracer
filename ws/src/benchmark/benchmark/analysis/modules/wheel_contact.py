@@ -4,7 +4,7 @@ import json
 import math
 
 from ..core.results import Module, distribution, metric
-from ..core.signals import measurement_samples
+from ..core.signals import measurement_samples, display_dataset
 from ..core.wheel_contact import WHEEL_NAMES, finite
 from ..core.wheel_slip import prepare, summaries
 from .wheel_contact_view import render_report, extension
@@ -14,6 +14,8 @@ def analyze(data, output, config):
     samples = measurement_samples(data, 'wheel_contact')
     metrics = {}
     viewer = prepare(data, config)
+    display = display_dataset(data)
+    display_viewer = prepare(display, config) if display is not data else viewer
     summary = summaries(viewer['samples'])
     from .race_view import preserved_payload
     try:
@@ -22,13 +24,13 @@ def analyze(data, output, config):
         race_viewer = {'laps': [], 'reason': 'Shared spatial viewer unavailable: '+str(exc)}
         viewer['warnings'].append(race_viewer['reason'])
     with (output/'slip_samples.jsonl').open('w') as stream:
-        for observation in viewer['samples']:
+        for observation in display_viewer['samples']:
             stream.write(json.dumps(observation, allow_nan=False)+'\n')
-    (output/'slip_viewer.json').write_text(json.dumps(viewer, allow_nan=False))
+    (output/'slip_viewer.json').write_text(json.dumps(display_viewer, allow_nan=False))
     if not samples:
         return {'status': 'partial', 'metrics': {'contact_samples': metric(
             units='count', reason='No valid contact envelopes in measurement window; old bags remain unavailable')},
-            'warnings': [], 'figures': [], 'viewer': viewer, 'race_viewer': race_viewer, 'slip_summary': summary}
+            'warnings': [], 'figures': [], 'viewer': display_viewer, 'race_viewer': race_viewer, 'slip_summary': summary}
     values = defaultdict(list)
     seen, revisions, sessions = set(), set(), set()
     repeated, invalid, ungrounded, skipped, phase_unverified = 0, 0, 0, 0, 0
@@ -38,10 +40,11 @@ def analyze(data, output, config):
     # Raw copies, including invalid-wheel tags and complete snapshots, are report
     # artifacts only. Never modify a sealed collection or use these for control.
     with (output/'contacts.jsonl').open('w') as stream:
+        for sample in sorted(measurement_samples(display, 'wheel_contact'), key=lambda s:s.order):
+            stream.write(json.dumps({'recorded_ns': sample.recorded_ns, 'segment': sample.segment,
+                                     'contact': sample.value}, allow_nan=False)+'\n')
         for sample in sorted(samples, key=lambda s: s.order):
             value = sample.value
-            stream.write(json.dumps({'recorded_ns': sample.recorded_ns, 'segment': sample.segment,
-                                     'contact': value}, allow_nan=False)+'\n')
             identity = (value['session_id'], value['reset_generation'], value['sample_sequence'])
             if identity in seen:
                 repeated += 1
@@ -131,7 +134,7 @@ def analyze(data, output, config):
                 sum(x >= 1 for x in ratios)/len(ratios) if ratios else None,
                 'fraction of valid unique samples', reason='No valid grounded slip/curve samples')
     metrics['four_grounded_raw_force_sum'] = distribution(values['four_grounded_raw_force_sum'], 'sum of raw WheelHit.force scalars')
-    return {'status': 'ok', 'metrics': metrics, 'figures': [], 'viewer': viewer, 'race_viewer': race_viewer, 'slip_summary': summary,
+    return {'status': 'ok', 'metrics': metrics, 'figures': [], 'viewer': display_viewer, 'race_viewer': race_viewer, 'slip_summary': summary,
             'contamination': {'measurement': data.metadata.get('measurement', {}), 'resets': len(measurement_samples(data, 'reset')), 'collisions': [s.value for s in measurement_samples(data, 'collision_count')]},
             'warnings': viewer['warnings']+[
         'Evaluation only. Raw WheelHit.force is not validated vertical load or per-axis tire force.',

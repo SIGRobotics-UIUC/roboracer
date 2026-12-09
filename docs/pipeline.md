@@ -330,3 +330,11 @@ Additional regression checks:
 ```bash
 ROS_DOMAIN_ID=65 python3 -m pytest src/perception/test/test_mapping_diagnostics.py src/perception/test/test_slam_mapping.py src/perception/test/test_slam_mapping_integration.py src/perception/test/test_save_map.py src/planning/test/test_centerline.py -q
 ```
+
+## Physical-car profile
+
+Use the separate [physical deployment guide](physical_deployment.md) and
+`ros2 launch physical_car physical.launch.py`; simulator scripts above retain
+simulator resets and must not be used on the car. Reference calibration is
+provisional, hardware IMU is disabled, and explicit joystick authorization plus
+a repeating command watchdog sits before the VESC converter.

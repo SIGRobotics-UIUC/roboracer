@@ -5,11 +5,12 @@ const panelOpen=new Map();
 function restorePanel(node,key,defaultOpen){node.dataset.panelKey=JSON.stringify(key);node.open=panelOpen.get(node.dataset.panelKey)??defaultOpen;}
 const visibility={},colors=['#0671ee','#e63572','#768397','#a14b9c','#796618','#537784'];
 const keys=Object.keys(D.signals),color=k=>colors[/truth|True/.test(k)?1:/Raceline|raceline/.test(k)?2:/request/.test(k)?3:/gate/.test(k)?4:/odometry/.test(k)?5:0];
-function trace(key,x,y,custom){return {name:key.split('|')[0],x,y,customdata:custom,mode:'lines+markers',marker:{color:color(key),size:x.map((v,i)=>v!==null&&y[i]!==null&&(i===0||x[i-1]===null||y[i-1]===null)&&(i===x.length-1||x[i+1]===null||y[i+1]===null)?6:0)},connectgaps:false,line:{color:color(key)},hoverinfo:'none',visible:visibility[key]??true};}
+const connected=s=>s.connected??s.continuous;
+function trace(key,x,y,custom,source){const name=key.split('|')[0],safe=name.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));return {name:source.interpolated_signals?.includes(key)?'<i>'+safe+'</i>':safe,x,y,customdata:custom,mode:'lines+markers',marker:{color:color(key),size:x.map((v,i)=>v!==null&&y[i]!==null&&(i===0||x[i-1]===null||y[i-1]===null)&&(i===x.length-1||x[i+1]===null||y[i+1]===null)?6:0)},connectgaps:false,line:{color:color(key)},hoverinfo:'none',visible:visibility[key]??true};}
 // Extensions own their observation indexes. Only absolute stamps identify an
 // exact cross-source match; indexes and nearest timestamps are never substituted.
 const extensions=(D.extensions||[]).map(e=>({...e,samples:e.samples.map(s=>({...s,t:s.stamp_ns===null?null:Number(BigInt(s.stamp_ns)-BigInt(D.time_origin_ns||0))/1e9}))}));
-const baseSource={id:null,samples:D.samples,signals:D.signals};
+const baseSource={id:null,samples:D.samples,signals:D.signals,interpolated_signals:D.interpolated_signals||[],interpolated_values:D.interpolated_values||{}};
 const sourceFor=id=>id?extensions.find(e=>e.id===id):baseSource;
 const extensionLapCache=new Map();
 const sourceIndices=source=>{if(!source.id)return indices;const key=source.id+':'+lap;if(!extensionLapCache.has(key))extensionLapCache.set(key,source.samples.map((s,i)=>s.recorded>=D.laps[lap].start&&s.recorded<=D.laps[lap].end?i:null).filter(i=>i!==null));return extensionLapCache.get(key);};
@@ -19,11 +20,11 @@ const overlaySelect=q('.race-overlay'),overlays=new Map();
 for(const source of extensions)for(const overlay of source.overlays||[]){const id=source.id+':'+overlay.id;overlays.set(id,{source,...overlay});const option=document.createElement('option');option.value=id;option.textContent=overlay.title;overlaySelect.append(option);}
 overlaySelect.onchange=()=>{drawMap();refreshSelection();};
 const select=q('.race-select');
-D.laps.forEach((l,i)=>{let o=document.createElement('option');o.value=i;o.textContent=`Lap ${i+1}${l.complete?'':' (partial)'}`;select.append(o);});
-const times=D.laps.filter(l=>l.complete&&l.valid&&l.time_s>0).map(l=>l.time_s),best=Math.min(...times);
+D.laps.forEach((l,i)=>{let o=document.createElement('option');o.value=i;o.textContent=`${l.label||'Lap '+(i+1)}${l.complete?'':' (partial)'}`;select.append(o);});
+const times=D.laps.filter(l=>!l.warmup&&l.complete&&l.valid&&l.time_s>0).map(l=>l.time_s),best=Math.min(...times);
 const table=document.createElement('table');
 let header=document.createElement('tr');['Lap','Classification','Native time (s)','Completed'].forEach(t=>{let e=document.createElement('th');e.textContent=t;header.append(e)});table.append(header);
-D.laps.forEach((l,i)=>{let row=document.createElement('tr');[i+1,l.start_kind||'Classification unavailable',l.valid?l.time_s:'Unavailable',l.complete?'Yes':'No'].forEach(t=>{let e=document.createElement('td');e.textContent=t;row.append(e)});if(l.complete&&l.valid&&l.time_s===best){row.style.background='#e0f4df';row.title='Fastest completed lap';row.children[2].style.fontWeight='750';}row.tabIndex=0;row.onclick=()=>choose(i);row.onkeydown=e=>{if(e.key==='Enter')choose(i)};table.append(row)});q('.race-laps').append(table);
+D.laps.forEach((l,i)=>{let row=document.createElement('tr');[l.label||i+1,l.start_kind||'Classification unavailable',l.valid?String(l.time_s)+(l.warmup?' (excluded)':''):'Unavailable',l.complete?'Yes':'No'].forEach(t=>{let e=document.createElement('td');e.textContent=t;row.append(e)});if(!l.warmup&&l.complete&&l.valid&&l.time_s===best){row.style.background='#e0f4df';row.title='Fastest completed lap';row.children[2].style.fontWeight='750';}row.tabIndex=0;row.onclick=()=>choose(i);row.onkeydown=e=>{if(e.key==='Enter')choose(i)};table.append(row)});q('.race-laps').append(table);
 // All interactions publish to the report selection; pinning has no local copy.
 const selection=()=>window.benchmarkReport.getSelection();
 const lapCache=new Map();
@@ -42,7 +43,7 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'){if(selection().pinned){unpin();e.preventDefault();}return;}
  if(!['ArrowLeft','ArrowRight'].includes(e.key)||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
  if(e.target.closest('input,textarea,select,button,summary,[contenteditable]:not([contenteditable="false"]),[role="slider"],[role="textbox"],[role="combobox"]'))return;
- if(!indices.length)return;e.preventDefault();nudge(e.key==='ArrowLeft'?-1:1);
+ if(!indices.length)return;e.preventDefault();e.stopPropagation();nudge(e.key==='ArrowLeft'?-1:1);
 },true);
 function nearestProgress(distance,candidates=progressIndices){
  let lo=0,hi=candidates.length;while(lo<hi){const mid=(lo+hi)>>>1;if(D.samples[candidates[mid]].d<distance)lo=mid+1;else hi=mid;}
@@ -60,7 +61,7 @@ function plotPick(div,pixel){
 }
 function wire(div,signalKeys,map=false){
  div.signalKeys=signalKeys;
- const pick=(i,pin=false)=>{if(Number.isInteger(i))inspectSource(div.viewerSource||baseSource,i,pin);};
+ const pick=(i,pin=false)=>{if(Number.isInteger(i)){if(pin)div.focus({preventScroll:true});inspectSource(div.viewerSource||baseSource,i,pin);}};
  div.on('plotly_hover',e=>{if(e.event||div.racePointerHover)return;const i=e.points[0]?.customdata;if(Number.isInteger(i))pick(i)});
  div.on('plotly_click',e=>{if(e.event)return;div.racePointClick=performance.now();const i=e.points[0]?.customdata;if(Number.isInteger(i))pick(i,true)});
  // Plotly's native hover search is rate-limited. Drive the shared position directly
@@ -90,10 +91,10 @@ function drawMap(){
  function path(points){return points.map((p,i)=>(i?'L':'M')+p[0]+','+(-p[1])).join(' ')}
  const reference=el('path',{d:path([...ref,ref[0]]),fill:'none',stroke:colors[2],'stroke-width':3,opacity:.45,'vector-effect':'non-scaling-stroke'});
  for(const [field,color,label] of [['truth',colors[1],'Ground truth'],['xy',colors[0],`Estimated · ${D.source}`]]){
- let d='',active=false;for(const i of indices){const s=D.samples[i],p=s[field];if(!p?.every(Number.isFinite)){active=false;continue;}d+=(!active||!s.continuous?'M':'L')+p[0]+','+(-p[1]);active=true;}
+ let d='',active=false;for(const i of indices){const s=D.samples[i],p=s[field];if(!p?.every(Number.isFinite)){active=false;continue;}d+=(!active||!connected(s)?'M':'L')+p[0]+','+(-p[1]);active=true;}
  if(!d)continue;
  const width=field==='xy'?1.8:1.4;const line=el('path',{d,fill:'none',opacity:overlay?0.12:1,stroke:color,'stroke-width':width,'stroke-dasharray':field==='xy'?'1 3':'none','stroke-linecap':'round','vector-effect':'non-scaling-stroke'});
- for(let n=0;n<indices.length;n++){const i=indices[n],p=D.samples[i][field];if(!p?.every(Number.isFinite))continue;const before=n>0&&D.samples[i].continuous&&D.samples[indices[n-1]][field]?.every(Number.isFinite),after=n+1<indices.length&&D.samples[indices[n+1]].continuous&&D.samples[indices[n+1]][field]?.every(Number.isFinite);if(!before&&!after)sampleDots.push(el('circle',{cx:p[0],cy:-p[1],r:3,fill:color,class:'race-sample-dot','data-sample-index':i}));}
+ for(let n=0;n<indices.length;n++){const i=indices[n],p=D.samples[i][field];if(!p?.every(Number.isFinite))continue;const before=n>0&&connected(D.samples[i])&&D.samples[indices[n-1]][field]?.every(Number.isFinite),after=n+1<indices.length&&connected(D.samples[indices[n+1]])&&D.samples[indices[n+1]][field]?.every(Number.isFinite);if(!before&&!after)sampleDots.push(el('circle',{cx:p[0],cy:-p[1],r:3,fill:color,class:'race-sample-dot','data-sample-index':i}));}
  const radius=field==='truth'?7:4.5;const marker=el('circle',{r:radius,fill:field==='truth'?'white':color,stroke:field==='truth'?color:'white','stroke-width':1.5,'vector-effect':'non-scaling-stroke',visibility:'hidden'});mapMarkers.push({field,marker,radius});
  const entry=document.createElement('span'),swatch=document.createElement('i');swatch.style.borderTop=`${field==='xy'?2:1.5}px ${field==='xy'?'dotted':'solid'} ${color}`;entry.append(swatch,document.createTextNode(label));legend.append(entry);
  }
@@ -136,7 +137,7 @@ async function draw(version){
  plots.forEach(p=>Plotly.purge(p));plots=[];q('.race-panels').replaceChildren();
  q('.race-readout').textContent='Hover to inspect; click to pin.';
  const l=D.laps[lap];indices=lapIndices(lap);indexSet=new Set(indices);positions=new Map(indices.map((i,n)=>[i,n]));timeIndices=new Map(indices.map(i=>[D.samples[i].t,i]));progressIndices=indices.filter(i=>Number.isFinite(D.samples[i].d)).sort((a,b)=>D.samples[a].d-D.samples[b].d);
- select.value=lap;q('.race-label').textContent=`Lap ${lap+1} of ${D.laps.length} · ${l.complete?'completed':'partial / interrupted'}`;
+ select.value=lap;q('.race-label').textContent=`${l.label||'Lap '+(lap+1)+' of '+D.laps.length} · ${l.complete?'completed':'partial / interrupted'}`;
  q('.race-prev').disabled=lap===0;q('.race-next').disabled=lap===D.laps.length-1;
  q('.race-back').disabled=q('.race-forward').disabled=!indices.length;
  drawMap();
@@ -148,7 +149,7 @@ async function draw(version){
  const panels=[...new Set(sourceKeys.filter(k=>k.split('|')[2]===group).map(k=>k.split('|')[3]))];
  if(!panels.length){details.append('Unavailable: required evidence was not recorded or could not be aligned.');continue;}
  for(const panel of panels){const ks=sourceKeys.filter(k=>k.split('|')[2]===group&&k.split('|')[3]===panel);const box=document.createElement('details');restorePanel(box,[source.id,group,panel],true);box.className='race-subpanel';const title=document.createElement('summary');title.textContent=panel;box.append(title);const holder=document.createElement('div');holder.className='race-panel';const div=document.createElement('div');holder.append(div);const cursorLine=document.createElement('div');cursorLine.className='race-cursor';holder.append(cursorLine);div.cursorLine=cursorLine;div.valueLabels=document.createElement('div');div.valueLabels.className='race-values';holder.append(div.valueLabels);box.append(holder);details.append(box);
- const ts=ks.map(k=>{let x=[],y=[],ids=[];for(const i of sampleIds){let s=source.samples[i];if(!s.continuous || (i>0 && s.d!==null && source.samples[i-1].d!==null && Math.abs(s.d-source.samples[i-1].d)>D.length/2) || (k.endsWith('|Heading')&&i>0&&Number.isFinite(source.signals[k][i])&&Number.isFinite(source.signals[k][i-1])&&Math.abs(source.signals[k][i]-source.signals[k][i-1])>Math.PI)){x.push(null);y.push(null);ids.push(null)}x.push(s.d);y.push(s.d===null?null:source.signals[k][i]);ids.push(i)}const tr=trace(k,x,y,ids);if(source.colors?.[k]){tr.line.color=source.colors[k];tr.marker.color=source.colors[k];}return tr});
+ const ts=ks.map(k=>{let x=[],y=[],ids=[];for(const i of sampleIds){let s=source.samples[i];if(!connected(s) || (i>0 && s.d!==null && source.samples[i-1].d!==null && Math.abs(s.d-source.samples[i-1].d)>D.length/2) || (k.endsWith('|Heading')&&i>0&&Number.isFinite(source.signals[k][i])&&Number.isFinite(source.signals[k][i-1])&&Math.abs(source.signals[k][i]-source.signals[k][i-1])>Math.PI)){x.push(null);y.push(null);ids.push(null)}x.push(s.d);y.push(s.d===null?null:source.signals[k][i]);ids.push(i)}const tr=trace(k,x,y,ids,source);if(source.colors?.[k]){tr.line.color=source.colors[k];tr.marker.color=source.colors[k];}return tr});
  const missing=ts.every(t=>t.y.every(v=>v===null));
  div.viewerSource=source;div.tabIndex=0;
  await Plotly.newPlot(div,ts,{shapes:(source.reference_lines?.[panel]||[]).map(y=>({type:'line',xref:'paper',x0:0,x1:1,y0:y,y1:y,line:{dash:'dash',color:'#777'}})),annotations:missing?[{text:'Unavailable: no aligned samples for this lap',xref:'paper',yref:'paper',x:.5,y:.5,showarrow:false}]:[],height:330,margin:{t:20,b:135,l:55,r:15},xaxis:{showgrid:false,zeroline:false,title:{text:'Distance along reference raceline [m]'}},yaxis:{showgrid:false,zeroline:false,title:{text:ks[0].split('|')[1]}},legend:{orientation:'h',y:-.5,yanchor:'top',x:0,font:{size:11}},clickmode:'event',hovermode:'closest'},{responsive:true});plots.push(div);if(version!==drawVersion)return;wire(div,ks);
@@ -159,15 +160,15 @@ async function draw(version){
 }
 function intersectionLabels(p,i,x){
  const host=p.valueLabels;host.replaceChildren();const yaxis=p._fullLayout?.yaxis,axis=p._fullLayout?.xaxis;if(!yaxis||!axis)return;
- const source=p.viewerSource||baseSource,sourceKeys=Object.keys(source.signals);
+ const source=p.viewerSource||baseSource;
  const values=[];
- for(const tr of p.data){if(tr.visible==='legendonly'||tr.visible===false)continue;const key=sourceKeys.find(k=>k.split('|')[0]===tr.name),value=source.signals[key]?.[i];if(value==null)continue;const y=yaxis.l2p(value);if(!Number.isFinite(y)||y<0||y>yaxis._length)continue;values.push({name:tr.name,value,unit:key.split('|')[1],y,color:tr.line.color});}
+ for(const [n,tr] of p.data.entries()){if(tr.visible==='legendonly'||tr.visible===false)continue;const key=p.signalKeys[n],value=source.signals[key]?.[i];if(value==null)continue;const y=yaxis.l2p(value);if(!Number.isFinite(y)||y<0||y>yaxis._length)continue;values.push({name:key.split('|')[0],value,unit:key.split('|')[1],y,color:tr.line.color,interpolated:source.interpolated_signals?.includes(key)||source.interpolated_values?.[key]?.[i]});}
  values.sort((a,b)=>a.y-b.y);const crowded=values.length*24>yaxis._length;
  let list=null;if(crowded){list=document.createElement('div');list.className='race-value-list';list.style.left=(axis._offset+(x<axis._length/2?x+10:Math.max(0,x-200)))+'px';list.style.top=yaxis._offset+'px';list.style.maxHeight=yaxis._length+'px';host.append(list);}
  let next=0;for(const value of values){value.labelY=Math.max(value.y-10,next);next=value.labelY+24;}
  let limit=yaxis._length-22;for(let j=values.length-1;j>=0;j--){values[j].labelY=Math.min(values[j].labelY,limit);limit=values[j].labelY-24;}
  for(const v of values){const dot=document.createElement('span');dot.className='race-intersection';dot.style.background=v.color;dot.style.left=(axis._offset+x)+'px';dot.style.top=(yaxis._offset+v.y)+'px';host.append(dot);
- const label=document.createElement('div');label.className='race-value';label.style.borderLeftColor=v.color;label.textContent=`${v.name}: ${v.value.toFixed(3)} ${v.unit}`;label.title=label.textContent;
+ const label=document.createElement('div');label.className='race-value';label.style.fontStyle=v.interpolated?'italic':'normal';label.style.borderLeftColor=v.color;label.textContent=`${v.name}: ${v.value.toFixed(3)} ${v.unit}`;label.title=label.textContent;
  if(crowded){list.append(label);}else{label.style.position='absolute';label.style.top=(yaxis._offset+Math.max(0,v.labelY))+'px';label.style.left=(axis._offset+x+(x<axis._length/2?10:-10))+'px';if(x>=axis._length/2)label.style.transform='translateX(-100%)';host.append(label);}}
 }
 function cursor(t){

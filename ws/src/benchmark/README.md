@@ -59,6 +59,19 @@ analyzed automatically. Without `--analyze`, the terminal prints a ready-to-copy
 artifact roots are called out separately with the required `--log-root` option. Analysis prints
 labeled paths for the report directory, HTML report, and metrics JSON.
 
+If wheel odometry confirms movement but the run aborts during warmup, the report
+uses the motion-enable to motion-inhibit window for diagnostic telemetry and
+collision counts. It labels this as warmup, retains zero completed measured laps,
+and excludes startup and stopping samples. Successful-run metrics still exclude warmup.
+
+The interactive track, plots and lap selector include warmup telemetry as labeled
+**Warmup lap** entries when motion bounds are available. Measured laps are labeled
+separately. Warmup native times are shown as excluded: the initial timer may
+include reset/startup time and the car starts from rest. Benchmark metrics, lap
+counts, fastest-lap highlighting and the overall slip summary use the measured
+window. Warmup-only aborted runs retain their diagnostic window instead. Viewing
+warmup data does not change those numerical results or the sealed collection.
+
 Global `--log-root` and `--tracks-dir` options precede the subcommand. Defaults
 are `./benchmark_runs` and `./tracks`; run from the workspace root. `run --run-id porto`
 generates an ID such as `porto-20261115T045626.159100Z`. Without `--run-id`,

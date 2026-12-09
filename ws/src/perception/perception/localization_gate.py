@@ -203,6 +203,9 @@ class LocalizationGate(Node):
             while self.states().get(old) != TrajectoryStates.DELETED and time.monotonic() < end:
                 rclpy.spin_once(self, timeout_sec=0.1)
             deleted = self.states().get(old) == TrajectoryStates.DELETED
+            if not deleted and getattr(self, 'strict_deletion', False):
+                self.tid = old
+                raise RuntimeError('old localization trajectory not deleted; withholding localization')
             if not deleted:
                 self.get_logger().warning(f'trajectory {old} not deleted after {self.timeout:.0f} s')
         x, y, yaw = pose or (0.0, 0.0, 0.0)

@@ -113,6 +113,10 @@ def core(summary):
             return value.get('type', 'Unavailable')
         return value if value is not None else 'Unavailable'
     facts = {'Map': exp.get('map', 'Unavailable'),
+             'Viewer laps': ('Warmup and measured laps; warmup timing excluded from statistics'
+                             if meta.get('motion_window') and exp.get('warmup_laps', 0) else 'Selected analysis window'),
+             'Telemetry window': ('Warmup diagnostic (measurement never started)'
+                                  if measured.get('started') is False else 'Measured laps'),
              'Localization': component('localization'),
              'Online planner': component('online_planner'),
              'Controller': component('controller'),

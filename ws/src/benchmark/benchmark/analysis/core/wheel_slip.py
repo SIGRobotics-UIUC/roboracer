@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import replace
 import numpy as np
 
-from .signals import measurement_samples, aligned_pose, project_reference
+from .signals import measurement_samples, aligned_pose, project_reference, analysis_window
 from .wheel_contact import WHEEL_NAMES, finite, curve_valid
 
 
@@ -78,7 +78,7 @@ def prepare(data, config):
             rows = None
             warnings.append('Preserved raceline unavailable: '+str(exc))
     length = length if rows is not None else None
-    use_receipt = data.metadata.get('measurement', {}).get('start_monotonic_ns') is not None
+    use_receipt = analysis_window(data).get('start_monotonic_ns') is not None
     def boundary(s):
         return s.received_monotonic_ns if use_receipt else s.recorded_ns
     counters = sorted(measurement_samples(data, 'lap_count'), key=lambda s: s.order)
@@ -126,6 +126,9 @@ def prepare(data, config):
                       and s.domain == previous['domain'] and s.source_ns is not None
                       and previous['stamp_ns'] is not None
                       and 0 < s.source_ns-int(previous['stamp_ns']) <= gap*1e9)
+        connected = (previous is not None and previous['_lap_key'] == lap_key
+                     and s.domain == previous['domain'] and s.source_ns is not None
+                     and previous['stamp_ns'] is not None and s.source_ns > int(previous['stamp_ns']))
         if continuous and d is not None and previous['d'] is not None and abs(d-previous['d']) > length/2:
             continuous = False
         item = {'source_identity': [s.value[k] for k in ('session_id', 'reset_generation', 'sample_sequence')],
@@ -134,6 +137,7 @@ def prepare(data, config):
                 'segment': s.segment, 'domain': s.domain, 'xy': xy, 'pose': pose, 'd': d,
                 'progress_percent': d/length*100 if d is not None else None,
                 'alignment': evidence, 'wheels': wheel_values(s.value), 'continuous': bool(continuous),
+                'connected': bool(connected),
                 '_lap_key': lap_key}
         samples.append(item)
         previous = item

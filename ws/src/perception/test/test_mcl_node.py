@@ -816,6 +816,39 @@ def test_a_reverify_while_driving_never_moves_the_car_on_one_search(car):
     assert c.node.alternatives is not None and any(pose_error(far, q)[0] < 0.2 for q in c.node.alternatives.poses)
 
 
+@pytest.mark.parametrize('adaptive', [False, True], ids=['fixed', 'adaptive'])
+def test_hardware_initialpose_and_scan_freshness(tracks, lmap, adaptive):
+    from geometry_msgs.msg import PoseWithCovarianceStamped
+    car = Car(lmap, hardware_mode='true', adaptive_particles=str(adaptive).lower(),
+              recovery_min_particles=1500)
+    n = car.node
+    try:
+        msg = Odometry()
+        msg.header.frame_id, msg.child_frame_id = 'odom', 'base_link'
+        msg.header.stamp = n.get_clock().now().to_msg()
+        msg.pose.pose.orientation.w = 1.0
+        n.odom_cb(msg)
+        initial = PoseWithCovarianceStamped()
+        initial.header.frame_id = 'map'
+        initial.header.stamp = n.get_clock().now().to_msg()
+        initial.pose.pose.orientation.w = 1.0
+        n.initialpose_cb(initial)
+        assert n.hardware_initialized and not n.localized
+        assert n.pf.n == (1500 if adaptive else 1000)
+        n.map_T_odom, n.localized = (0.0, 0.0, 0.0), True
+        n.hardware_scan_stamp = n.get_clock().now().nanoseconds * 1e-9
+        n.odom_cb(msg)
+        assert len(car.poses) == 1
+        n.hardware_scan_stamp -= 1.0
+        n.odom_cb(msg)
+        assert len(car.poses) == 1
+        initial.pose.pose.orientation.w = float('nan')
+        n.initialpose_cb(initial)
+        assert not n.hardware_initialized and not n.localized
+    finally:
+        car.close()
+
+
 def test_cloud_publication_after_population_change(car):
     c = car()
     pf = c.node.pf

@@ -107,8 +107,8 @@ def simulator(tmp_path):
     (track/'map.yaml').write_text('image: map.pgm\nresolution: 1.0\norigin: [0, 0, 0]\n')
     (track/'raceline.csv').write_text('0;0;0;0;0;2;0\n10;10;0;0;0;2;0\n20;10;10;0;0;2;0\n30;0;10;0;0;2;0\n')
     processes = []
-    def start_run(name, level='basic', laps=1, managed=False, reserve=1.):
-        config = {'experiment': {'map': 'synthetic', 'mode': 'manual', 'laps': laps, 'warmup_laps': 0, 'timeout_s': 15.},
+    def start_run(name, level='basic', laps=1, managed=False, reserve=1., warmup_laps=0):
+        config = {'experiment': {'map': 'synthetic', 'mode': 'manual', 'laps': laps, 'warmup_laps': warmup_laps, 'timeout_s': 15.},
                   'components': {'controller': {'type': 'fixture', 'managed': False},
                                  'localization': {'type': 'fixture', 'managed': False}},
                   'logging': {'level': level}, 'watchdogs': {'startup_s': 12., 'disk_reserve_mb': reserve}}
@@ -193,6 +193,33 @@ def test_complete_collection_offline_reports_and_logging_off(simulator, tmp_path
     assert off.returncode == 0, (tmp_path/'off.log').read_text()
     assert not (tmp_path/'log'/'runs'/'off'/'bag').exists()
     assert verify(tmp_path/'log'/'runs'/'off')['status'] == 'completed'
+
+
+def test_warmup_collision_generates_diagnostic_report(simulator, tmp_path):
+    node, state, start, spin = simulator
+    proc = start('warmup-collision', warmup_laps=1)
+    spin(lambda: state['speed'] > 0)
+    # Allow the manager to observe odometry before injecting the collision.
+    began = time.monotonic()
+    spin(lambda: time.monotonic()-began > .15)
+    state['collision'] = 1
+    spin(lambda: proc.poll() is not None)
+    assert proc.returncode == 1
+    run = tmp_path/'log'/'runs'/'warmup-collision'
+    meta = verify(run)
+    assert meta['measurement']['started'] is False
+    assert meta['measurement']['completed_laps'] == 0
+    assert meta['motion_window']['collision_baseline'] == 0
+    assert meta['motion_window']['end_collision_count'] == 1
+    assert meta['stop_confirmation'] == 'wheel_odom_rest_and_gate_inhibited'
+    output = analyze(tmp_path/'log', run.name, 'diagnostic', modules='race_performance')
+    summary = json.loads((output/'metrics.json').read_text())
+    result = summary['modules'][0]
+    assert result['metrics']['collision_count']['value'] == 1
+    assert result['metrics']['lap_count']['value'] == 0
+    assert result['viewer']['samples']
+    assert 'Warmup diagnostic' in (output/'report.html').read_text()
+    verify(run)
 
 
 def test_data_loss_aborts_and_stops_without_controller_override(simulator, tmp_path):

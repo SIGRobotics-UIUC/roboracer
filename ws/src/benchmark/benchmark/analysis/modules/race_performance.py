@@ -1,15 +1,16 @@
 """Race metrics distinguish measured events, estimated tracking and evaluation truth."""
 from dataclasses import replace
 import json
+import re
 import numpy as np
 import yaml
 
 from ..core.results import Module, distribution, metric
-from ..core.signals import aligned_pose, project_reference, transform_world, wrap, measurement_samples
+from ..core.signals import aligned_pose, project_reference, transform_world, wrap, measurement_samples, analysis_window
 
 EVIDENCE = {
     'lap_count': ('lap_count:continuous native counter',),
-    'collision_count': ('collision_count:continuous native counter or lifecycle baselines',),
+    'collision_count': ('collision_count:continuous native counter, lifecycle baselines or bridge reset counter transition',),
     'lap_completion_fraction': ('lifecycle completed/requested lap counts',),
     'lap_time': ('associated native lap counter/time events',),
     'flying_lap_time': ('associated native lap events after an established crossing',),
@@ -71,8 +72,22 @@ def analyze(data, output, config):
     metrics['lap_time'] = distribution(valid_times, 's (native simulator)')
     metrics['flying_lap_time'] = distribution([lap['time_s'] for lap in laps if lap.get('valid')
         and lap.get('start_kind') == 'flying' and (lap.get('time_s') or 0) > 0], 's (native simulator)')
-    if 'collision_baseline' in measured and 'end_collision_count' in measured:
-        delta = measured['end_collision_count']-measured['collision_baseline']
+    window = analysis_window(data)
+    if 'collision_baseline' in window and 'end_collision_count' in window:
+        delta = window['end_collision_count']-window['collision_baseline']
+        # The bridge publishes its collision reset before the corresponding
+        # native counter. A stop can snapshot the old counter in that interval.
+        for reset in selected('reset'):
+            transition = re.fullmatch(r'collision count (\d+) -> (\d+)', str(reset.value))
+            if transition:
+                previous, current = map(int, transition.groups())
+                if current < previous or previous < window['collision_baseline']:
+                    delta = -1
+                    break
+                if delta >= 0 and current-window['collision_baseline'] > delta:
+                    delta = current-window['collision_baseline']
+                    warnings.append('Terminal collision count includes the bridge reset counter transition; '
+                                    'the lifecycle end counter snapshot preceded counter delivery')
         metrics['collision_count'] = metric(delta if delta >= 0 else None, 'count', 'Counter reset invalidates collision delta')
     metrics['failure_classification'] = metric(meta.get('failure') or meta.get('status'), 'category')
     pose = selected('pose')
@@ -163,9 +178,9 @@ def analyze(data, output, config):
                  else 'm/s' if 'speed' in name else '%' if name == 'native_track_completion' else None)
         metrics.setdefault(name, metric(units=units, reason='Required evidence unavailable: '+', '.join(evidence)))
         metrics[name]['required_evidence'] = list(evidence)
-    from .race_view import payload
+    from .race_view import preserved_payload
     return {'status': 'ok', 'metrics': metrics, 'warnings': warnings, 'figures': figures,
-            'viewer': payload(data, rows, truth_map, config)}
+            'viewer': preserved_payload(data, config)}
 
 
 from .race_view import render_report

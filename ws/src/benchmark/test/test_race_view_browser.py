@@ -14,6 +14,8 @@ def test_offline_lap_zoom_visibility_and_pin():
     samples=[Sample(int(t*1e9),int(t*1e9),[float(t%1),0,0],order=i) for i,t in enumerate(np.arange(1,3,.05))]
     data=Dataset(signals={'pose':samples,'lap_count':[Sample(None,int(t*1e9),n,order=i) for i,(t,n) in enumerate([(1,0),(2,1),(3,2)])]},metadata={})
     v=payload(data,rows,[],{})
+    v['laps'][0].update(label='Warmup lap 1', warmup=True, valid=True, time_s=1.)
+    v['laps'][1].update(label='Measured lap 1', warmup=False, valid=True, time_s=2.)
     v['samples'][10]['d']=7.9
     v['samples'][11]['d']=.1
     with TemporaryDirectory() as d:
@@ -27,12 +29,16 @@ def test_offline_lap_zoom_visibility_and_pin():
                 raise
             page=browser.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
             page.goto(path.as_uri());page.wait_for_selector('.race-panels .js-plotly-plot');page.wait_for_timeout(1000)
+            assert page.locator('.race-select option').all_text_contents() == ['Warmup lap 1','Measured lap 1']
+            assert '1 (excluded)' in page.locator('.race-laps tr').nth(1).inner_text()
+            assert page.locator('.race-laps tr').nth(1).get_attribute('title') is None
+            assert page.locator('.race-laps tr').nth(2).get_attribute('title') == 'Fastest completed lap'
             assert page.evaluate('''() => {const x=document.querySelector('.race-panels .js-plotly-plot').data[0].x;return x.every((v,i)=>i===0||v===null||x[i-1]===null||Math.abs(v-x[i-1])<=4)}''')
             page.evaluate('''async () => {const p=document.querySelector('.race-panels .js-plotly-plot');p.emit('plotly_legendclick',{curveNumber:0});await Plotly.restyle(p,{visible:'legendonly'},[0]);await Plotly.relayout(p,{'xaxis.range':[.1,.5]});}''');page.wait_for_timeout(300)
             assert page.evaluate('''() => [...document.querySelectorAll('.race-panels .js-plotly-plot')].every(p=>p.layout.xaxis.range[0]===.1)''')
             page.locator('.race-next').click();page.wait_for_timeout(800)
             assert page.evaluate('''() => document.querySelector('.race-panels .js-plotly-plot').data[0].visible''') == 'legendonly'
-            assert 'Lap 2 of' in page.locator('.race-label').inner_text()
+            assert 'Measured lap 1' in page.locator('.race-label').inner_text()
             page.evaluate('''() => {const p=document.querySelector('.race-panels .js-plotly-plot');p.emit('plotly_click',{points:[{customdata:25}]});}''');page.wait_for_timeout(300)
             assert page.locator('.race-readout > div').count() == 4
             assert 'Pinned' in page.locator('.race-readout').inner_text()
@@ -159,12 +165,15 @@ def test_shared_position_navigation_hover_and_escape(tmp_path):
         browser.close()
 
 
-def test_isolated_recorded_points_visible_and_gap_clicks_snap_to_samples(tmp_path):
+def test_time_gaps_connect_and_only_interpolated_speed_labels_are_italic(tmp_path):
     viewer = {'laps': [{'start': 0, 'end': 2, 'complete': False}],
               'samples': [{'t': i, 'recorded': i, 'xy': [i*5,0], 'heading': 0,
-                           'truth': [None,None], 'd': i*5, 'continuous': False}
+                           'truth': [None,None], 'd': i*5, 'continuous': False, 'connected': True}
                           for i in range(3)],
-              'signals': {'Recorded speed|m/s|Motion and commands|Speed': [1,2,3]},
+              'signals': {'Recorded speed|m/s|Motion and commands|Speed': [1,2,3],
+                          'Reference speed|m/s|Motion and commands|Speed': [1.5,2.5,3.5]},
+              'interpolated_signals': ['Reference speed|m/s|Motion and commands|Speed'],
+              'interpolated_values': {'Recorded speed|m/s|Motion and commands|Speed': [False, True, False]},
               'reference': [[0,0],[10,0],[10,2]], 'length': 24, 'source': 'test'}
     path = tmp_path/'gaps.html'
     path.write_text(SHARED+render_report({'viewer': viewer, 'metrics': {}}))
@@ -181,8 +190,19 @@ def test_isolated_recorded_points_visible_and_gap_clicks_snap_to_samples(tmp_pat
         page.goto(path.as_uri())
         page.wait_for_selector('.race-panels .js-plotly-plot')
         plot = "document.querySelector('.race-panels .js-plotly-plot')"
-        page.wait_for_function(f'{plot}.data[0].marker.size.filter(s=>s>0).length===3')
-        assert page.locator('.race-sample-dot').count() == 3
+        assert page.evaluate(f'{plot}.data.every(t=>t.connectgaps===false && t.marker.size.every(n=>n===0))')
+        assert page.evaluate(f'{plot}.data[1].name') == '<i>Reference speed</i>'
+        assert page.evaluate(f'{plot}.data[0].name') == 'Recorded speed'
+        assert page.evaluate(f'{plot}.data[0].x') == [0, 5, 10]
+        page.evaluate(f"{plot}.emit('plotly_click',{{points:[{{customdata:1}}]}})")
+        page.wait_for_selector('.race-value')
+        assert page.locator('.race-value').filter(has_text='Reference speed').evaluate('(e)=>getComputedStyle(e).fontStyle') == 'italic'
+        assert page.locator('.race-value').filter(has_text='Recorded speed').evaluate('(e)=>getComputedStyle(e).fontStyle') == 'italic'
+        page.locator('.race-forward').click()
+        page.wait_for_function("document.querySelector('.race-value') && [...document.querySelectorAll('.race-value')].some(e=>e.textContent.includes('Recorded speed: 3.000'))")
+        assert page.locator('.race-value').filter(has_text='Recorded speed').evaluate('(e)=>getComputedStyle(e).fontStyle') == 'normal'
+        page.locator('.race-unpin').click()
+        assert page.locator('.race-sample-dot').count() == 0
         svg = page.locator('.race-track svg')
         for x, should_pin in [(2.5, True), (5, True)]:
             point = svg.evaluate('(s,x)=>{const p=new DOMPoint(x,0).matrixTransform(s.getScreenCTM());return {x:p.x,y:p.y}}', x)
@@ -193,12 +213,23 @@ def test_isolated_recorded_points_visible_and_gap_clicks_snap_to_samples(tmp_pat
         page.locator('.race-unpin').click()
         page.evaluate(f'{plot}.scrollIntoView()')
         for d, should_pin in [(2.5, True), (5, True)]:
+            # Plotly's SVG does not naturally take focus from a details header.
+            # A real plot pin must transfer focus without moving the viewport.
+            page.locator('.race-subpanel > summary').first.evaluate('(e)=>e.focus({preventScroll:true})')
             point = page.evaluate(f'''d=>{{const p={plot},r=p.getBoundingClientRect(),a=p._fullLayout.xaxis,y=p._fullLayout.yaxis;
                 return {{x:r.x+a._offset+a.l2p(d),y:r.y+y._offset+10}}}}''', d)
             page.mouse.click(point['x'], point['y'])
             page.wait_for_timeout(150)
             assert page.evaluate('benchmarkReport.getSelection().pinned') == should_pin
             assert page.evaluate('benchmarkReport.getSelection().sampleIndex') in (0, 1)
+            assert page.evaluate(f'document.activeElement==={plot}')
+            selected = page.evaluate('benchmarkReport.getSelection().sampleIndex')
+            scroll = page.evaluate('window.scrollY')
+            page.keyboard.press('ArrowRight')
+            page.wait_for_function('i=>benchmarkReport.getSelection().sampleIndex===i', arg=selected+1)
+            page.keyboard.press('ArrowLeft')
+            page.wait_for_function('i=>benchmarkReport.getSelection().sampleIndex===i', arg=selected)
+            assert abs(page.evaluate('window.scrollY')-scroll) < 1
             assert page.locator('.race-selection-hint').count() == 0
         assert page.evaluate('benchmarkReport.getSelection().sampleIndex') == 1
         assert not errors, errors

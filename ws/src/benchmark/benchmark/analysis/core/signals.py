@@ -60,9 +60,40 @@ class Dataset:
     shared: dict = field(default_factory=dict)
 
 
+def display_dataset(data):
+    """Include bounded warmup motion in viewers without changing metric inputs."""
+    from dataclasses import replace
+    meta = data.metadata
+    motion = meta.get('motion_window', {})
+    warmup = meta.get('config', {}).get('experiment', {}).get('warmup_laps', 0)
+    if (not warmup or not meta.get('motion_evidence', {}).get('observed')
+            or motion.get('start_monotonic_ns') is None or motion.get('end_monotonic_ns') is None
+            or meta.get('receipt_monotonic_domain') != 'collector_container_monotonic'):
+        return data
+    return replace(data, metadata={**meta,
+        'report_phases': {'warmup_laps': warmup, 'measurement': meta.get('measurement', {})},
+        'measurement': {**motion, 'started': True, 'laps': []}})
+
+
+def analysis_window(data):
+    """Use measured laps, or bounded warmup motion for an interrupted run."""
+    measured = data.metadata.get('measurement', {})
+    if measured.get('started') is not False:
+        return measured
+    motion = data.metadata.get('motion_window', {})
+    if (data.metadata.get('motion_evidence', {}).get('observed') is True
+            and motion.get('start_monotonic_ns') is not None
+            and motion.get('end_monotonic_ns') is not None):
+        warning = 'Warmup diagnostic window: measurement never started; telemetry includes warmup motion only, not measured laps'
+        if warning not in data.warnings:
+            data.warnings.append(warning)
+        return motion
+    return measured
+
+
 def measurement_samples(data, name):
     """Shared phase selection; receipt monotonic time survives a frozen ROS clock."""
-    bounds = data.metadata.get('measurement', {})
+    bounds = analysis_window(data)
     if bounds.get('started') is False:
         return []
     start, end = bounds.get('start_recorded_ns'), bounds.get('end_recorded_ns')
