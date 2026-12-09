@@ -1,0 +1,23 @@
+# Exploratory values: review lane length, calibration and electrical bounds on the car.
+low_speed_experiment:
+  ros__parameters:
+    mode: breakaway
+    speeds: [0.04, 0.08, 0.12, 0.16, 0.20]
+    repeats: 1
+    seed: 0
+    max_speed: 0.30
+    start_speed: 0.25
+    observe_s: 3.0
+    settle_s: 1.0
+    hold_s: 3.0
+    rest_s: 1.0
+    rest_timeout_s: 10.0
+    rest_speed: 0.005
+    stopped_speed: 0.01
+    max_distance_m: 5.0
+    max_sample_gap_s: 0.15
+    input_timeout_s: 0.15
+    front_clearance_m: 1.0
+    max_motor_current_a: 15.0
+    max_temperature_c: 60.0
+    condition_notes: ''

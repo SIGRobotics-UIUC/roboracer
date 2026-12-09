@@ -176,6 +176,11 @@ collision-free laps.
 
 ## Local validation
 
+For observer-led breakaway and smooth-running trials, use the separate
+[minimum speed experiment](low_speed_experiment.md) with `mode:=bringup`.
+It preserves this profile's joystick gate and driver watchdog and uses raw VESC
+telemetry alongside human movement grades.
+
 From the repository root in the existing ROS environment (build outputs kept in
 `/tmp`, existing workspace/artifacts preserved):
 

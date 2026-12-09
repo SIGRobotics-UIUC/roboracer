@@ -8,4 +8,5 @@ setup(name='physical_car', version='0.1.0', packages=['physical_car'],
       install_requires=['setuptools'], entry_points={'console_scripts': [
           'command_gate = physical_car.command_gate:main',
           'localization_gate = physical_car.localization:main',
+          'low_speed_experiment = physical_car.low_speed_node:main',
           'build_raceline = physical_car.plan:main']})
